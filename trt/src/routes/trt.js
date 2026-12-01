@@ -1021,7 +1021,7 @@ const SETTING_FIELDS = [
   { key: "hct_max", label: "Hematocrit alert above (%)", min: 40, max: 70, hint: "Guideline: consider holding therapy above 54%." },
   { key: "psa_max", label: "PSA alert above (ng/mL)", min: 0.5, max: 20, hint: "Guideline: urology evaluation for a confirmed PSA above 4." },
   { key: "psa_rise", label: "PSA rise alert within 12 months (ng/mL)", min: 0.1, max: 10, hint: "Guideline: a rise of more than 1.4." },
-  { key: "t_low", label: "Target total testosterone, low (ng/dL)", min: 100, max: 1500, hint: "Guideline aims for the mid-normal range." },
+  { key: "t_low", label: "Target total testosterone, low (ng/dL)", min: 100, max: 1500, hint: "Default 450–600 (AUA 2018); the Endocrine Society aims for mid-normal." },
   { key: "t_high", label: "Target total testosterone, high (ng/dL)", min: 200, max: 2000, hint: "" },
   { key: "first_labs_days", label: "First labs after starting (days)", min: 14, max: 365, int: true, hint: "Guideline: 3–6 months (90–180 days)." },
   { key: "labs_every_days", label: "Then labs every (days)", min: 30, max: 400, int: true, hint: "Guideline minimum is yearly (365); many clinics check every 6 months." },
