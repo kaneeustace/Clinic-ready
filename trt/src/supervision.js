@@ -1,26 +1,21 @@
 "use strict";
 /*
- * Signature deadlines and clinical supervision.
- *   - Every clinician signs their own note within SIGN_HOURS (default 24) of the end of the session.
- *   - Notes by clinicians who aren't independently licensed (BHT, BHPP, associate-level LMSW/LAC/LAMFT/LASAC, or anyone
- *     an admin marks "requires co-signature") also need their supervisor's co-signature within COSIGN_HOURS
- *     (default 48) of the clinician's signature.
- * Hours are configurable with EHR_SIGN_HOURS / EHR_COSIGN_HOURS. Verify the license list against your staff roster.
+ * Signature deadlines and credential helpers.
+ *   - Every clinician signs their own note within SIGN_HOURS (default 24, EHR_SIGN_HOURS) of the end of the visit.
+ *   - ChartReady TRT has no supervisor co-signature. (A medical-director chart review for NP/PA collaborative
+ *     agreements may come later as its own feature.)
  */
 const { TZ } = require("./views");
 
 const SIGN_HOURS = () => Number(process.env.EHR_SIGN_HOURS || 24);
-const COSIGN_HOURS = () => Number(process.env.EHR_COSIGN_HOURS || 48);
 
-/** Independently licensed (may practice and sign without co-signature, and may supervise). */
-const INDEPENDENT_RE = /\b(LCSW|LPC|LMFT|LISAC|PSYD|PHD|MD|DO|NP|PMHNP|PMHNP-BC|DNP|PA-C|APRN|LP)\b/i;
-/** Note types that never need a co-signature. */
-const NO_COSIGN_TYPES = ["psychotherapy", "roi"];
+/** Independently licensed (may practice and sign on their own). Fallback when a token isn't in options.CREDENTIALS. */
+const INDEPENDENT_RE = /\b(MD|DO|NP|FNP|FNP-C|AGNP|AGNP-C|DNP|PA-C|APRN)\b/i;
 
 /*
- * Credential tokens. A saved credentials string ("LCSW, PhD", or older free text like "L.C.S.W.") is split into tokens;
+ * Credential tokens. A saved credentials string ("FNP-C, DNP", or older free text like "F.N.P.-C") is split into tokens;
  * a token that matches a value in the shared credential list (options.CREDENTIALS, case-insensitive, dots ignored) uses
- * that entry's flags (independent / prescriber / edu). Anything else falls back to the older regex rules.
+ * that entry's flags (independent / prescriber). Anything else falls back to INDEPENDENT_RE.
  * options.js is required lazily: it requires views.js, so loading it at the top here could create a require cycle.
  */
 const normCred = (s) => String(s || "").toUpperCase().replace(/\./g, "").trim();
@@ -39,27 +34,15 @@ function isIndependentCredential(credentials) {
   return credentialTokens(credentials).some(({ token, cred }) => (cred ? !!cred.independent : INDEPENDENT_RE.test(token)));
 }
 
-// ChartReady TRT: no supervisor co-sign (WP-A removes requiresCosign and its callers).
-// eslint-disable-next-line no-unused-vars
-function requiresCosign(user) {
-  return false;
-}
-// eslint-disable-next-line no-unused-vars
-function requiresCosignBH(user) {
-  if (!user) return false;
-  if (user.requires_cosign === 1) return true;
-  if (user.requires_cosign === 0) return false;
-  if (!["clinician"].includes(user.role)) return false;
-  return !isIndependentCredential(user.credentials);
-}
-const canSupervise = (user) => !!user && ["clinician", "admin"].includes(user.role) && user.active !== 0 &&
-  (user.role === "admin" || isIndependentCredential(user.credentials));
-
-/** May `user` co-sign a note written by `author`? Assigned supervisor, or (when none is assigned) any independent clinician. */
-function mayCosign(user, author) {
-  if (!user || !author || user.id === author.id || !canSupervise(user)) return false;
-  return author.supervisor_id ? author.supervisor_id === user.id || user.role === "admin" : true;
-}
+/*
+ * Compatibility shims (no co-signature in ChartReady TRT). Kept only so modules still calling the old API keep working
+ * until they drop those calls; the integrator deletes them afterwards. Do not use in new code.
+ */
+const COSIGN_HOURS = () => 0;
+const NO_COSIGN_TYPES = [];
+const requiresCosign = () => false;
+const canSupervise = () => false;
+const mayCosign = () => false;
 
 /* ---------- time helpers ---------- */
 /** Offset (ms) of the clinic time zone from UTC at a given instant. */
@@ -91,5 +74,6 @@ function serviceEndMs(note, appt) {
   return day ? localToMs(day, "23:59") : null;
 }
 
-module.exports = { SIGN_HOURS, COSIGN_HOURS, INDEPENDENT_RE, NO_COSIGN_TYPES, credentialTokens, isIndependentCredential, requiresCosign, canSupervise, mayCosign,
-  localToMs, utcToMs, msToUtc, serviceEndMs };
+module.exports = { SIGN_HOURS, INDEPENDENT_RE, credentialTokens, isIndependentCredential, localToMs, utcToMs, msToUtc, serviceEndMs,
+  // compatibility shims, see above
+  COSIGN_HOURS, NO_COSIGN_TYPES, requiresCosign, canSupervise, mayCosign };

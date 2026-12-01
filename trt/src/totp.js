@@ -11,7 +11,7 @@
  */
 const crypto = require("node:crypto");
 
-const ISSUER = "ChartReady";
+const ISSUER = require("./product").PRODUCT.name;
 const PERIOD = 30;
 const DIGITS = 6;
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

@@ -169,7 +169,7 @@ function described(errors, k) {
   return errors[k] ? raw(`aria-invalid="true" aria-describedby="${k}-error"`) : "";
 }
 
-const OFF_SITE = ["Telehealth (client's home)", "Telehealth (other location)", "Client's home", "School", "Community / field"];
+const OFF_SITE = ["Telehealth (patient's home)", "Telehealth (other location)", "Patient's home", "Mobile / on-site"];
 /** Location dropdown: the clinic's rooms (Administration → Clinic lists) plus common off-site places; "Other" for anything else. */
 function locationList(db) {
   return [["Rooms", getList(db, "room")], ["Off site", OFF_SITE]].filter(([, items]) => items.length);
@@ -276,7 +276,7 @@ function statusActions(req, a, returnTo) {
   const out = [];
   if (a.status === "scheduled") out.push(btn("checked_in", "Check in"));
   if (a.status === "scheduled" && can(req.user, "schedule:write") && String(a.start_at).slice(0, 10) === today()) {
-    out.push(html`<form method="post" action="/ehr/appointments/${a.id}/checkin-link" class="inline-form">${csrfField(req)}<button class="btn btn--sm btn--ghost" type="submit" title="Send the client a link to check in on their phone">Phone check-in link</button></form>`);
+    out.push(html`<form method="post" action="/ehr/appointments/${a.id}/checkin-link" class="inline-form">${csrfField(req)}<button class="btn btn--sm btn--ghost" type="submit" title="Send the patient a link to check in on their phone">Phone check-in link</button></form>`);
   }
   if ((a.status === "scheduled" || a.status === "checked_in") && started) {
     out.push(btn("completed", "Complete"));

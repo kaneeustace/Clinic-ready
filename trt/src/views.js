@@ -119,13 +119,15 @@ const NAV = [
   { group: "Workspace", key: "dashboard", href: "/ehr", label: "Dashboard", perm: null, icon: "M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z" },
   { group: "Workspace", key: "patients", href: "/ehr/patients", label: "Patients", perm: "patients:read", icon: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21c0-4 3.6-6 8-6s8 2 8 6" },
   { group: "Workspace", key: "schedule", href: "/ehr/schedule", label: "Schedule", perm: "schedule:read", icon: "M4 6h16v14H4zM4 10h16M9 3v4M15 3v4" },
+  { group: "Workspace", key: "trt", href: "/ehr/trt", label: "TRT patients", perm: "clinical:read", icon: "M10 2v6L4 20h16L14 8V2M8 2h8M7 15h10" },
+  { group: "Workspace", key: "stock", href: "/ehr/trt/inventory", label: "Stock", perm: "clinical:read", icon: "M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10" },
   { group: "Workspace", key: "notes", href: "/ehr/notes", label: "My notes", perm: "clinical:write", icon: "M6 3h9l4 4v14H6zM9 12h7M9 16h5" },
-  { group: "Workspace", key: "trt", href: "/ehr/trt", label: "Hormone therapy", perm: "clinical:read", icon: "M10 2v6L4 20h16L14 8V2M8 2h8M7 15h10" },
   { group: "Workspace", key: "messages", href: "/ehr/messages", label: "Messages", perm: "patients:write", icon: "M4 5h16v11H8l-4 4zM8 9h8M8 12h5" },
   { group: "Workspace", key: "rx", href: "/ehr/prescriptions", label: "Prescriptions", perm: "clinical:read", icon: "M6 3h7a4 4 0 0 1 0 8H6zM6 11v10M10 11l9 10M19 13l-7 8" },
   { group: "Workspace", key: "scan", href: "/ehr/scan", label: "Note scanner", perm: "clinical:write", icon: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4M4 8v13" },
-  { group: "Operations", key: "requests", href: "/ehr/requests", label: "Intake requests", perm: "requests:manage", icon: "M4 6h16v12H4zM4 7l8 6 8-6" },
+  { group: "Operations", key: "requests", href: "/ehr/requests", label: "Consult requests", perm: "requests:manage", icon: "M4 6h16v12H4zM4 7l8 6 8-6" },
   { group: "Operations", key: "billing", href: "/ehr/billing", label: "Billing", perm: "billing:read", icon: "M3 6h18v12H3zM3 10h18M7 15h4" },
+  { group: "Operations", key: "trt_settings", href: "/ehr/trt/settings", label: "TRT settings", perm: "clinical:read", icon: "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4" },
   { group: "Operations", key: "security", href: "/ehr/security", label: "Security", perm: "admin", icon: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7zM9 12l2 2 4-4" },
   { group: "Operations", key: "backups", href: "/ehr/backups", label: "Backups", perm: "admin", icon: "M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" },
   { group: "Operations", key: "admin", href: "/ehr/admin", label: "Administration", perm: "admin", icon: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" },
@@ -149,7 +151,7 @@ function bottomNav(req, user, active) {
   const items = NAV.filter((n) => shown(req.db, user, n));
   const main = items.filter((n) => n.group === "Workspace").slice(0, 4);
   const rest = items.filter((n) => !main.includes(n));
-  const short = { dashboard: "Home", notes: "Notes" };
+  const short = { dashboard: "Home", notes: "Notes", trt: "TRT" };
   return html`
     <nav class="bottomnav" aria-label="Quick navigation">
       ${main.map((n) => html`<a href="${n.href}" ${n.key === active ? raw('aria-current="page"') : ""}>${icon(n.icon)}<span>${short[n.key] || n.label}</span></a>`)}
@@ -178,8 +180,18 @@ function brandMark(clinic, cls = "") {
     : html`<span class="logo-dot ${cls}" aria-hidden="true"></span>`;
 }
 
+/** TRT pages pass active "trt"; highlight the Stock and TRT settings items for their own pages. */
+function navKey(req, active) {
+  if (active !== "trt") return active;
+  const url = String(req.originalUrl || req.url || "");
+  if (url.startsWith("/ehr/trt/inventory")) return "stock";
+  if (url.startsWith("/ehr/trt/settings")) return "trt_settings";
+  return active;
+}
+
 function page(req, { title, active = "", body, bare = false }) {
   const user = req.user;
+  active = navKey(req, active);
   const clinic = getClinic(req.db);
   const shell = bare || !user
     ? html`<main id="main" class="bare">${body}</main>`
@@ -244,12 +256,12 @@ function page(req, { title, active = "", body, bare = false }) {
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/ehr/static/ehr.css?v=29">${brandCss(clinic) ? raw(`<style>${brandCss(clinic)}</style>`) : ""}
+  <link rel="stylesheet" href="/ehr/static/ehr.css?v=30">${brandCss(clinic) ? raw(`<style>${brandCss(clinic)}</style>`) : ""}
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   ${shell}
-  <script src="/ehr/static/ehr.js?v=17" defer></script>
+  <script src="/ehr/static/ehr.js?v=18" defer></script>
 </body>
 </html>`.s;
 }
@@ -257,11 +269,11 @@ function page(req, { title, active = "", body, bare = false }) {
 /* ---------------- patient chart ---------------- */
 const CHART_TABS = [
   { key: "overview", label: "Overview", path: "", perm: "patients:read" },
-  { key: "appointments", label: "Appointments", path: "/appointments", perm: "schedule:read" },
+  { key: "trt", label: "TRT", path: "/trt", perm: "clinical:read" },
   { key: "notes", label: "Notes", path: "/notes", perm: "clinical:read" },
+  { key: "appointments", label: "Appointments", path: "/appointments", perm: "schedule:read" },
   { key: "rx", label: "Prescriptions", path: "/prescriptions", perm: "clinical:read" },
   { key: "billing", label: "Billing", path: "/billing", perm: "billing:read" },
-  { key: "trt", label: "Hormone therapy", path: "/trt", perm: "clinical:read" },
   { key: "portal", label: "Portal", path: "/portal", perm: "patients:read" },
   { key: "photos", label: "Pictures", path: "/photos", perm: "patients:read" },
 ];
@@ -314,7 +326,7 @@ function chartPage(req, patient, tab, body, { title } = {}) {
       </div>
       <div class="chart-head__actions">
         ${can(req.user, "schedule:write") ? html`<a class="btn btn--sm" href="/ehr/schedule/new?patient_id=${patient.id}">Schedule</a>` : ""}
-        ${can(req.user, "clinical:write") ? html`<a class="btn btn--primary btn--sm" href="${base}/notes/new">New note</a>` : ""}
+        ${can(req.user, "clinical:write") ? html`<a class="btn btn--primary btn--sm" href="${base}/notes/new?type=trt_visit">New note</a>` : ""}
       </div>
     </section>
     <nav class="tabs" aria-label="Chart sections">

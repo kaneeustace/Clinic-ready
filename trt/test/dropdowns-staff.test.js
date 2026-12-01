@@ -15,85 +15,85 @@ after(async () => { await t.stop(); });
 
 const userByEmail = (email) => t.db.prepare("SELECT * FROM users WHERE email = ?").get(email);
 
-test("add/edit user forms show credential dropdowns from the shared list", async () => {
+test("add/edit user forms show credential dropdowns from the shared list; no supervisor or education fields", async () => {
   const admin = await t.login("admin");
   const r = await admin.get("/ehr/admin/users/new");
   assert.equal(r.status, 200);
   assert.match(r.text, /<select id="credentials" name="credentials"/);
   assert.match(r.text, /<select id="credentials_2" name="credentials_2"/);
   assert.match(r.text, /name="credentials_other"/);
-  assert.match(r.text, /<option value="LCSW">LCSW · Licensed Clinical Social Worker<\/option>/);
-  // Editing splits the saved "LCSW, PhD" across the two dropdowns
-  t.db.prepare("UPDATE users SET credentials = 'LCSW, PhD' WHERE id = ?").run(t.ctx.users.nurse2);
+  assert.match(r.text, /<option value="FNP-C">FNP-C/);
+  assert.doesNotMatch(r.text, /supervisor_id|requires_cosign|education_level|Clinical supervisor|co-signature/i);
+  // Editing splits the saved "RN, MD" across the two dropdowns
+  t.db.prepare("UPDATE users SET credentials = 'RN, MD' WHERE id = ?").run(t.ctx.users.nurse2);
   const e = await admin.get(`/ehr/admin/users/${t.ctx.users.nurse2}/edit`);
-  assert.match(e.text, /<select id="credentials" name="credentials"[^>]*>[\s\S]*?<option value="LCSW" selected>/);
-  assert.match(e.text, /<select id="credentials_2" name="credentials_2"[^>]*>[\s\S]*?<option value="PhD" selected>/);
+  assert.match(e.text, /<select id="credentials" name="credentials"[^>]*>[\s\S]*?<option value="RN" selected>/);
+  assert.match(e.text, /<select id="credentials_2" name="credentials_2"[^>]*>[\s\S]*?<option value="MD" selected>/);
+  assert.doesNotMatch(e.text, /supervisor_id|requires_cosign|education_level/);
 });
 
-test("LCSW added from the dropdown needs no co-sign and can supervise; LMSW needs co-sign", async () => {
+test("independent credentials come from the list flags (FNP-C, MD yes; RN, LPN no)", async () => {
   const admin = await t.login("admin");
-  let r = await admin.post("/ehr/admin/users", { name: "Lena Lcsw", email: "lena@example.com", role: "clinician", credentials: "LCSW", credentials_2: "", password: NEW_PW });
+  let r = await admin.post("/ehr/admin/users", { name: "Fran Fnp", email: "fran@example.com", role: "clinician", credentials: "FNP-C", credentials_2: "", password: NEW_PW });
   assert.equal(r.status, 302, r.text.slice(0, 300));
-  const lena = userByEmail("lena@example.com");
-  assert.equal(lena.credentials, "LCSW");
-  assert.equal(sup.requiresCosign(lena), false);
-  assert.equal(sup.canSupervise(lena), true);
+  const fran = userByEmail("fran@example.com");
+  assert.equal(fran.credentials, "FNP-C");
+  assert.equal(sup.isIndependentCredential(fran.credentials), true);
 
-  r = await admin.post("/ehr/admin/users", { name: "Max Lmsw", email: "max@example.com", role: "clinician", credentials: "LMSW", password: NEW_PW });
+  r = await admin.post("/ehr/admin/users", { name: "Rae Rn", email: "rae@example.com", role: "clinician", credentials: "RN", password: NEW_PW,
+    supervisor_id: String(t.ctx.users.physician), requires_cosign: "1", education_level: "HO" });
   assert.equal(r.status, 302, r.text.slice(0, 300));
-  const max = userByEmail("max@example.com");
-  assert.equal(sup.requiresCosign(max), true);
-  assert.equal(sup.canSupervise(max), false);
+  const rae = userByEmail("rae@example.com");
+  assert.equal(sup.isIndependentCredential(rae.credentials), false);
+  // Old supervision fields in a posted form are ignored
+  assert.ok(!rae.supervisor_id && !rae.requires_cosign && !rae.education_level);
+  assert.equal(sup.isIndependentCredential("LPN"), false);
+  assert.equal(sup.isIndependentCredential("MD"), true);
 });
 
 test("two dropdowns are stored joined; Other text is kept", async () => {
   const admin = await t.login("admin");
-  let r = await admin.post("/ehr/admin/users", { name: "Dana Dual", email: "dana@example.com", role: "clinician", credentials: "LMSW", credentials_2: "__other",
-    credentials_2_other: "CCTP", password: NEW_PW });
+  let r = await admin.post("/ehr/admin/users", { name: "Dana Dual", email: "dana@example.com", role: "clinician", credentials: "RN", credentials_2: "__other",
+    credentials_2_other: "CMA", password: NEW_PW });
   assert.equal(r.status, 302, r.text.slice(0, 300));
   const dana = userByEmail("dana@example.com");
-  assert.equal(dana.credentials, "LMSW, CCTP");
-  // Edit: second credential PhD makes her independent; a duplicate is dropped
-  r = await admin.post(`/ehr/admin/users/${dana.id}/edit`, { name: "Dana Dual", role: "clinician", credentials: "LMSW", credentials_2: "PhD", npi: "", active: "1" });
+  assert.equal(dana.credentials, "RN, CMA");
+  // Edit: second credential FNP-C makes her independent; a duplicate is dropped
+  r = await admin.post(`/ehr/admin/users/${dana.id}/edit`, { name: "Dana Dual", role: "clinician", credentials: "RN", credentials_2: "FNP-C", npi: "", active: "1" });
   assert.equal(r.status, 302, r.text.slice(0, 300));
-  assert.equal(userByEmail("dana@example.com").credentials, "LMSW, PhD");
-  assert.equal(sup.requiresCosign(userByEmail("dana@example.com")), false);
-  r = await admin.post(`/ehr/admin/users/${dana.id}/edit`, { name: "Dana Dual", role: "clinician", credentials: "LPC", credentials_2: "LPC", npi: "", active: "1" });
-  assert.equal(userByEmail("dana@example.com").credentials, "LPC");
+  assert.equal(userByEmail("dana@example.com").credentials, "RN, FNP-C");
+  assert.equal(sup.isIndependentCredential(userByEmail("dana@example.com").credentials), true);
+  r = await admin.post(`/ehr/admin/users/${dana.id}/edit`, { name: "Dana Dual", role: "clinician", credentials: "PA-C", credentials_2: "PA-C", npi: "", active: "1" });
+  assert.equal(userByEmail("dana@example.com").credentials, "PA-C");
 });
 
 test("legacy free-text credentials still count (dots ignored, list flags first, regex fallback)", () => {
-  const u = (credentials) => ({ role: "clinician", credentials, requires_cosign: null, active: 1 });
-  assert.equal(sup.requiresCosign(u("L.C.S.W.")), false);
-  assert.equal(sup.canSupervise(u("L.C.S.W.")), true);
-  assert.equal(sup.requiresCosign(u("Psy.D.")), false);
-  assert.equal(sup.requiresCosign(u("lpc")), false);
-  assert.equal(sup.requiresCosign(u("LPC-S")), false); // not in the list: regex fallback
-  assert.equal(sup.requiresCosign(u("DNP")), false);   // not in the list: regex fallback
+  assert.equal(sup.isIndependentCredential("M.D."), true);
+  assert.equal(sup.isIndependentCredential("fnp-c"), true);
+  assert.equal(sup.isIndependentCredential("DNP"), true);   // not in the list: regex fallback
+  assert.equal(sup.isIndependentCredential("R.N."), false);
   assert.equal(sup.INDEPENDENT_RE instanceof RegExp, true);
+  assert.deepEqual(sup.credentialTokens("MD, PhD").map((x) => x.token), ["MD", "PHD"]);
   // Prescribing
-  assert.equal(rx.prescribingCredential("PMHNP-BC"), true);
   assert.equal(rx.prescribingCredential("M.D."), true);
-  assert.equal(rx.prescribingCredential("AGNP-C"), true); // regex fallback
-  assert.equal(rx.prescribingCredential("LCSW, PhD"), false);
+  assert.equal(rx.prescribingCredential("FNP-C"), true);
+  assert.equal(rx.prescribingCredential("AGNP-C"), true);
   assert.equal(rx.prescribingCredential("RN"), false);
 });
 
-test("legacy L.C.S.W. saved on a user is independent in the app", async () => {
-  t.db.prepare("UPDATE users SET credentials = 'L.C.S.W.', requires_cosign = NULL, supervisor_id = NULL WHERE id = ?").run(t.ctx.users.nurse2);
+test("legacy F.N.P.-C saved on a user is independent in the app; edit form keeps the text under Other", async () => {
+  t.db.prepare("UPDATE users SET credentials = 'F.N.P.-C.' WHERE id = ?").run(t.ctx.users.nurse2);
   const u = t.db.prepare("SELECT * FROM users WHERE id = ?").get(t.ctx.users.nurse2);
-  assert.equal(sup.requiresCosign(u), false);
-  assert.equal(sup.canSupervise(u), true);
-  // The edit form keeps the legacy text visible under "Other"
+  assert.equal(sup.isIndependentCredential(u.credentials), true);
   const admin = await t.login("admin");
   const e = await admin.get(`/ehr/admin/users/${u.id}/edit`);
   assert.match(e.text, /<option value="__other" selected>/);
-  assert.match(e.text, /name="credentials_other"[^>]*value="L\.C\.S\.W\."/);
+  assert.match(e.text, /name="credentials_other"[^>]*value="F\.N\.P\.-C\."/);
 });
 
-test("PMHNP-BC from the dropdown turns prescribing on", async () => {
+test("FNP-C from the dropdown turns prescribing on", async () => {
   const admin = await t.login("admin");
-  const r = await admin.post("/ehr/admin/users", { name: "Pia Pmhnp", email: "pia@example.com", role: "clinician", credentials: "PMHNP-BC", credentials_2: "",
+  const r = await admin.post("/ehr/admin/users", { name: "Pia Fnp", email: "pia@example.com", role: "clinician", credentials: "FNP-C", credentials_2: "",
     npi: "1234567893", password: NEW_PW });
   assert.equal(r.status, 302, r.text.slice(0, 300));
   assert.equal(userByEmail("pia@example.com").can_prescribe, 1);
@@ -104,15 +104,16 @@ test("clinic settings: state is a validated dropdown; taxonomy dropdown with Oth
   const page = await admin.get("/ehr/admin/clinic");
   assert.match(page.text, /<select id="state" name="state"/);
   assert.match(page.text, /<select id="taxonomy" name="taxonomy"/);
-  assert.match(page.text, /261QM0801X · Mental Health Clinic/);
-  const base = { name: "Sunrise Counseling", city: "Mesa", state: "AZ", zip: "85201", npi: "1234567893", tax_id: "861234567", color: "teal" };
+  assert.match(page.text, /261QM1300X · Multi-Specialty Clinic\/Center/);
+  assert.doesNotMatch(page.text, /Mental Health Clinic|Programs|Hormone therapy/);
+  const base = { name: "Summit Men's Health", city: "Mesa", state: "AZ", zip: "85201", npi: "1234567893", tax_id: "861234567", color: "teal" };
   let r = await admin.post("/ehr/admin/clinic", { ...base, state: "ZZ" });
   assert.equal(r.status, 400);
   assert.match(r.text, /Choose the state from the list/);
-  r = await admin.post("/ehr/admin/clinic", { ...base, taxonomy: "261QM0801X" });
+  r = await admin.post("/ehr/admin/clinic", { ...base, taxonomy: "261QM1300X" });
   assert.equal(r.status, 302, r.text.slice(0, 300));
   let row = t.db.prepare("SELECT state, taxonomy FROM clinic_settings WHERE id = 1").get();
-  assert.deepEqual([row.state, row.taxonomy], ["AZ", "261QM0801X"]);
+  assert.deepEqual([row.state, row.taxonomy], ["AZ", "261QM1300X"]);
   // Other: any valid code; still validated by the taxonomy pattern
   r = await admin.post("/ehr/admin/clinic", { ...base, taxonomy: "__other", taxonomy_other: "bad" });
   assert.equal(r.status, 400);

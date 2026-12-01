@@ -8,7 +8,7 @@
  *
  * Who gets it: active staff who write notes (clinical:write) with an email address, who haven't turned it off on
  * their Account page, and who have something outstanding. Nobody is emailed "you have nothing to do".
- * Contents: counts only (sessions without a note, unsigned drafts, co-signatures owed, how many are overdue) and a
+ * Contents: counts only (visits without a note, unsigned drafts, how many are overdue) and a
  * sign-in link. No patient names, dates of service or other PHI ever go in the email.
  * The scheduler checks every minute; it sends once per day within 4 hours after the send time (so a server that was
  * asleep at 4:30 still sends at 5:10, but never at 2 a.m.). Each send is logged in digest_log and the audit log.
@@ -48,37 +48,33 @@ function summarize(db, user, now = Date.now()) {
   const wb = buildWorkboard(db, user);
   const write = wb.todo.filter((i) => i.kind === "write");
   const sign = wb.progress.filter((i) => i.kind === "sign");
-  const cosign = wb.progress.filter((i) => i.kind === "cosign");
-  const awaiting = wb.progress.filter((i) => i.kind === "await");
-  const action = [...write, ...sign, ...cosign];
+  const action = [...write, ...sign];
   const overdue = action.filter((i) => i.dueMs && i.dueMs < now);
   const dueSoon = action.filter((i) => i.dueMs && i.dueMs >= now && i.dueMs < now + 24 * 3.6e6);
   const oldest = overdue.reduce((m, i) => Math.min(m, i.dueMs), Infinity);
-  return { write: write.length, sign: sign.length, cosign: cosign.length, awaiting: awaiting.length, total: action.length,
+  return { write: write.length, sign: sign.length, total: action.length,
     overdue: overdue.length, dueSoon: dueSoon.length, oldestOverdueHours: overdue.length ? Math.floor((now - oldest) / 3.6e6) : 0 };
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function composeEmail(user, s, cfg = digestConfig(), clinicName = "ChartReady") {
+function composeEmail(user, s, cfg = digestConfig(), clinicName = require("./product").PRODUCT.name) {
   const first = String(user.name || "").split(" ")[0] || "there";
   const link = cfg.url ? `${cfg.url}/ehr` : "";
   const lines = [];
-  if (s.write) lines.push(`${plural(s.write, "session needs", "sessions need")} a note written`);
+  if (s.write) lines.push(`${plural(s.write, "visit needs", "visits need")} a note written`);
   if (s.sign) lines.push(`${plural(s.sign, "draft note is", "draft notes are")} waiting for your signature`);
-  if (s.cosign) lines.push(`${plural(s.cosign, "supervisee note needs", "supervisee notes need")} your co-signature`);
   const subject = `${plural(s.total, "note", "notes")} outstanding${s.overdue ? ` (${s.overdue} overdue)` : ""} · ${clinicName}`;
   const overdueLine = s.overdue
     ? `${plural(s.overdue, "item is", "items are")} past the deadline${s.oldestOverdueHours >= 1 ? ` (the oldest by ${s.oldestOverdueHours >= 48 ? `${Math.floor(s.oldestOverdueHours / 24)} days` : `${s.oldestOverdueHours} hours`})` : ""}.`
     : "";
   const soonLine = s.dueSoon ? `${plural(s.dueSoon, "item is", "items are")} due in the next 24 hours.` : "";
-  const awaitLine = s.awaiting ? `For your information: ${plural(s.awaiting, "of your notes is", "of your notes are")} waiting on your supervisor's co-signature.` : "";
-  const rule = `Notes are due ${sup.SIGN_HOURS()} hours after the session; supervisor co-signatures ${sup.COSIGN_HOURS()} hours after you sign.`;
+  const rule = `Notes are due ${sup.SIGN_HOURS()} hours after the visit.`;
   const text = [
     `Hi ${first},`, "", "Before you leave today, here is what's outstanding:", "",
     ...lines.map((l) => `  • ${l}`), "",
-    ...[overdueLine, soonLine, awaitLine].filter(Boolean), overdueLine || soonLine || awaitLine ? "" : null,
+    ...[overdueLine, soonLine].filter(Boolean), overdueLine || soonLine ? "" : null,
     rule, "", link ? `Open your workboard: ${link}` : "Sign in to the EHR to see your workboard.", "",
     "This email has no patient information. Turn these emails off on your Account page.",
   ].filter((l) => l !== null).join("\n");
@@ -93,7 +89,6 @@ function composeEmail(user, s, cfg = digestConfig(), clinicName = "ChartReady") 
 <ul style="margin:0 0 14px;padding-left:20px">${lines.map((l) => `<li style="margin-bottom:6px">${escHtml(l)}</li>`).join("")}</ul>
 ${s.overdue ? `<p style="margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fdecea;color:#b42318;font-weight:600">${escHtml(overdueLine)}</p>` : ""}
 ${s.dueSoon ? `<p style="margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fff3dc;color:#8a5a00;font-weight:600">${escHtml(soonLine)}</p>` : ""}
-${s.awaiting ? `<p style="margin:0 0 10px;color:#5d6b7e">${escHtml(awaitLine)}</p>` : ""}
 <p style="margin:0 0 18px;color:#5d6b7e;font-size:13px">${escHtml(rule)}</p>
 ${link ? `<a href="${escHtml(link)}" style="display:inline-block;background:#315de7;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px">Open my workboard</a>` : `<p style="margin:0">Sign in to the EHR to see your workboard.</p>`}
 </td></tr>

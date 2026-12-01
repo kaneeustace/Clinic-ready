@@ -12,7 +12,7 @@ before(async () => {
   t = await start();
   mailer.setTestTransport(async (m) => { sent.push(m); });
   pid = t.ctx.patients[4];
-  // A completed session today with no note for Taylor => one "write" item.
+  // A completed visit today with no note for Taylor => one "write" item.
   t.db.prepare(`INSERT INTO appointments (patient_id, clinician_id, start_at, end_at, type, modality, status)
     VALUES (?, ?, ?, ?, 'follow_up', 'in_person', 'completed')`).run(pid, t.ctx.users.nurse, `${today()}T00:00`, `${today()}T00:50`);
 });
@@ -22,10 +22,13 @@ test("summary counts outstanding notes and the email has no patient information"
   const u = t.db.prepare("SELECT * FROM users WHERE id = ?").get(t.ctx.users.nurse);
   const s = digest.summarize(t.db, u);
   assert.ok(s.write >= 1);
-  assert.equal(s.total, s.write + s.sign + s.cosign);
+  assert.equal(s.total, s.write + s.sign);
+  assert.ok(!("cosign" in s) && !("awaiting" in s), "no co-signature counts");
   const mail = digest.composeEmail(u, s, { ...digest.digestConfig(), url: "https://ehr.example.org" });
   assert.match(mail.subject, /notes? outstanding/);
   assert.match(mail.text, /https:\/\/ehr\.example\.org\/ehr/);
+  assert.doesNotMatch(mail.text + mail.html, /co-sign|supervisor/i);
+  assert.match(digest.composeEmail(u, s).subject, /ChartReady TRT/);
   const names = t.db.prepare("SELECT first_name, last_name, mrn FROM patients").all();
   for (const p of names) for (const v of [p.first_name, p.last_name, p.mrn]) {
     assert.ok(!mail.text.includes(v) && !mail.html.includes(v), `email must not include ${v}`);

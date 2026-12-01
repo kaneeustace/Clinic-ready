@@ -32,7 +32,7 @@ function emailPage(req, res, { result = null, error = null } = {}, status = 200)
     title: "End-of-day emails",
     active: "admin",
     body: html`
-      <div class="page-head"><div><h1>End-of-day note emails</h1><p>Each clinician gets an email before they leave listing how many notes they still need to write, sign or co-sign.</p></div>
+      <div class="page-head"><div><h1>End-of-day note emails</h1><p>Each clinician gets an email before they leave listing how many notes they still need to write or sign.</p></div>
         <a class="btn btn--sm" href="/ehr/admin">Back to administration</a></div>
       ${error ? html`<div class="alert alert--error" role="alert">${error}</div>` : ""}
       ${result ? html`<div class="alert alert--${result.failed ? "warn" : "success"}" role="status">Sent ${result.sent}, skipped ${result.skipped}${result.failed ? `, failed ${result.failed} (see below)` : ""}.</div>` : ""}
@@ -83,8 +83,8 @@ router.get("/admin/email", adminOnly, (req, res) => emailPage(req, res));
 
 router.post("/admin/email/test", adminOnly, async (req, res) => {
   const u = req.db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
-  const sample = { write: 2, sign: 1, cosign: can(u, "clinical:write") ? 1 : 0, awaiting: 0, overdue: 1, dueSoon: 2, oldestOverdueHours: 30 };
-  sample.total = sample.write + sample.sign + sample.cosign;
+  const sample = { write: 2, sign: 1, overdue: 1, dueSoon: 2, oldestOverdueHours: 30 };
+  sample.total = sample.write + sample.sign;
   const mail = digest.composeEmail(u, sample, digest.digestConfig(), require("../clinic").getClinic(req.db).name);
   try {
     await mailer.sendMail({ to: u.email, ...mail, subject: `[Sample] ${mail.subject}` });
@@ -125,7 +125,7 @@ function accountCard(req) {
       ${csrfField(req)}
       <h2>End-of-day email</h2>
       <label class="check"><input type="checkbox" name="digest_email" value="1" ${u && u.digest_email ? html`checked` : ""}> Email me a summary of my outstanding notes</label>
-      <p class="hint">Sent at ${digest.fmt12(dc.time)} on ${digest.dayLabel(dc.days)} only when you have notes to write, sign or co-sign. No patient information is included.</p>
+      <p class="hint">Sent at ${digest.fmt12(dc.time)} on ${digest.dayLabel(dc.days)} only when you have notes to write or sign. No patient information is included.</p>
       <div class="form-actions"><button class="btn btn--primary" type="submit">Save</button></div>
     </form>`;
 }

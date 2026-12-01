@@ -31,17 +31,6 @@
     form.addEventListener("change", update);
     update();
   });
-  // Treatment plan objective: choosing an instrument fills an empty baseline from the latest score
-  // (<select data-prefill-baseline="inputId"> with <option data-latest="n">).
-  document.querySelectorAll("select[data-prefill-baseline]").forEach(function (sel) {
-    sel.addEventListener("change", function () {
-      var opt = sel.options[sel.selectedIndex];
-      var target = document.getElementById(sel.getAttribute("data-prefill-baseline"));
-      var mt = sel.form && sel.form.querySelector("select[name=measure_type]");
-      if (sel.value && mt) mt.value = "instrument";
-      if (target && opt && opt.getAttribute("data-latest") !== null && !target.value) target.value = opt.getAttribute("data-latest");
-    });
-  });
   // Patient pictures: <form data-photo-upload>. Resize to max 1600px and re-encode as JPEG in the browser
   // (smaller uploads; drops EXIF such as GPS location), then send as a data: URL in image_data.
   document.querySelectorAll("form[data-photo-upload]").forEach(function (form) {
@@ -103,7 +92,7 @@
     if (!ios || standalone || !spot) return;
     if (dismissed && !document.querySelector("[data-install-hint]")) return;
     var meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-    var appName = (meta && meta.getAttribute("content")) || "ChartReady";
+    var appName = (meta && meta.getAttribute("content")) || "ChartReady TRT";
     var iconLink = document.querySelector('link[rel="apple-touch-icon"]');
     var iconSrc = (iconLink && iconLink.getAttribute("href")) || "/ehr/static/icons/icon-180.png";
     var box = document.createElement("div");

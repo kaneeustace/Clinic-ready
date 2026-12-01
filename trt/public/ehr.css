@@ -265,20 +265,6 @@ details > summary { cursor: pointer; font-weight: 600; color: var(--primary); }
 .sidebar, .sidebar nav { min-width: 0; }
 .login form + .alert { margin-top: 1rem; }
 
-/* Notes: treatment plan objectives addressed (golden thread) */
-.obj-list { display: grid; gap: .6rem; }
-.obj-item { border: 1px solid var(--border); border-radius: var(--radius); padding: .6rem .8rem; }
-.obj-path { margin: 0 0 .35rem; font-size: .9em; }
-.obj-fields { display: grid; grid-template-columns: minmax(10rem, 14rem) 1fr; gap: .5rem .8rem; margin-top: .45rem; padding-left: 1.6rem; }
-@media (max-width: 640px) { .obj-fields { grid-template-columns: 1fr; padding-left: 0; } }
-/* Notes: ASAM edition switch. Server sets `hidden` for the initial edition; :has() follows the select live. */
-form:has(#asam_edition option[value="4"]:checked) span.asam-ed4,
-form:has(#asam_edition option[value="3"]:checked) span.asam-ed3 { display: inline; }
-form:has(#asam_edition option[value="4"]:checked) option.asam-ed4,
-form:has(#asam_edition option[value="3"]:checked) option.asam-ed3 { display: block; }
-form:has(#asam_edition option[value="4"]:checked) .asam-ed3,
-form:has(#asam_edition option[value="3"]:checked) .asam-ed4 { display: none; }
-
 /* iOS Safari: date/time inputs ignore width:100% and center their value */
 input[type="date"], input[type="time"], input[type="datetime-local"] {
   -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%;
@@ -287,28 +273,12 @@ input[type="date"], input[type="time"], input[type="datetime-local"] {
 input[type="date"]::-webkit-date-and-time-value, input[type="time"]::-webkit-date-and-time-value,
 input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 label, fieldset, .form-grid > * { min-width: 0; }
-.obj-item label.check { align-items: flex-start; }
-.obj-item label.check input { margin-top: .2rem; }
 fieldset .form-grid > label.check { align-self: end; min-height: 2.5rem; }
 
-/* ---------- Treatment plans ---------- */
+/* ---------- Pills, small textareas ---------- */
 .pill--warn { background: var(--warn-bg); color: var(--warn); border-color: #f5dfae; }
 a.pill { text-decoration: none; } a.pill:hover { filter: brightness(.97); }
 textarea.ta-sm { min-height: 64px; }
-.plan-tree-head { margin: 1.5rem 0 .75rem; align-items: center; } .plan-tree-head h2 { margin: 0; }
-.plan-num { font-size: .72rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
-.plan-actions { display: inline-flex; flex-wrap: wrap; gap: .1rem; align-items: center; }
-.plan-actions .btn--sm { min-height: 28px; padding: .2rem .5rem; }
-.plan-goal { border-left: 3px solid var(--primary-light); padding: .25rem 0 .25rem 1rem; margin: 1rem 0 .5rem; }
-.plan-goal__text { font-weight: 600; margin-bottom: .75rem; }
-.plan-obj { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .85rem 1rem; margin-bottom: .75rem; }
-.plan-obj__head { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .35rem; }
-.plan-obj__text { margin: 0 0 .6rem; font-weight: 500; }
-.plan-sub { font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: .75rem 0 .25rem; }
-.plan-ints > li { padding: .45rem 0; display: grid; gap: .15rem; }
-.plan-int__main { display: flex; flex-wrap: wrap; gap: .45rem; align-items: baseline; }
-.plan-quote { margin: .25rem 0 .6rem; padding: .35rem .9rem; border-left: 3px solid var(--teal); color: var(--text); font-style: italic; background: #f2faf9; border-radius: 0 6px 6px 0; }
-.plan-quote--lg { font-size: 1.05rem; }
 .thread { margin: .4rem 0 0; color: var(--text); }
 .measure { display: grid; gap: .35rem; margin: .25rem 0 .5rem; }
 .measure__nums { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
@@ -353,16 +323,7 @@ dl.facts.plan-facts { grid-template-columns: minmax(110px, 34%) minmax(0, 1fr); 
 .dx-chip strong { font-weight: 700; }
 .dx-chip--primary { background: var(--primary); color: #fff; border-color: var(--primary); }
 
-/* Treatment plan builder steps */
-.build-card { border-color: #cddaf9; }
-.build-steps { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; gap: .5rem; }
-.build-step { display: flex; align-items: center; gap: .75rem; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
-.build-step__num { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .85rem; background: var(--primary-light); color: var(--primary-dark); }
-.build-step__body { flex: 1; min-width: 0; display: grid; }
-.build-step--done { background: var(--surface-2); }
-.build-step--done .build-step__num { background: var(--good-bg); color: var(--good); }
-
-/* AHCCCS encounter fields, late entry and co-signature on notes */
+/* Note form subheads, late entry and signature lines */
 .form-subhead { border-top: 1px solid var(--border); padding-top: .75rem; margin-top: .25rem; }
 .form-subhead h3 { margin: 0 0 .15rem; font-size: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .form-subhead .hint { margin: 0; }
@@ -410,7 +371,7 @@ dl.facts.plan-facts { grid-template-columns: minmax(110px, 34%) minmax(0, 1fr); 
 @media (max-width: 600px) { .chart-head > .avatar--photo { display: block; width: 56px; height: 56px; } }
 @media print { .photo-card form { display: none; } }
 
-/* ---------- Level of care & census ---------- */
+/* ---------- Status panels and actions (also used by routes/trt.js) ---------- */
 .pill--loc { background: #e8efff; color: var(--primary-dark); border-color: #c9d8fb; }
 .loc-now__level { font-size: 1.35rem; font-weight: 700; color: var(--text); }
 .loc-now__why { margin: .5rem 0 0; }
@@ -641,7 +602,7 @@ fieldset { background: linear-gradient(180deg, #f9fbfe, #f5f8fc); border-color: 
 .swatch-btn { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(15,27,51,.15); cursor: pointer; padding: 0; }
 .swatch-btn:hover { transform: scale(1.12); }
 
-/* ---------- Client self check-in (phone-first) ---------- */
+/* ---------- Patient self check-in (phone-first) ---------- */
 .ci { min-height: 100vh; max-width: 520px; margin: 0 auto; padding: max(1rem, env(safe-area-inset-top)) 1rem max(1.5rem, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: .9rem; }
 .ci__head { display: flex; align-items: center; gap: .6rem; font-weight: 700; font-size: 1.05rem; padding: .25rem 0; }
 .ci__head .brand-logo, .ci__head .logo-dot { width: 36px; height: 36px; }
@@ -718,7 +679,7 @@ fieldset { background: linear-gradient(180deg, #f9fbfe, #f5f8fc); border-color: 
 .print-toolbar { display: flex; justify-content: space-between; max-width: 720px; margin: 1rem auto 0; padding: 0 1rem; }
 @media print { .poster { box-shadow: none; margin: 0 auto; padding: 1rem; } @page { margin: .6in; } }
 
-/* Hormone therapy (routes/trt.js) */
+/* TRT (routes/trt.js) */
 .pill--trt { background: #f1ecff; color: #5534c2; border-color: #ddd2fb; }
 .trt-due { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; margin: 1rem 0 .5rem; }
 .trt-due div { background: var(--surface-2, #f6f8fb); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .6rem .8rem; }
@@ -927,3 +888,7 @@ fieldset { background: var(--surface-2); border-color: var(--border); }
 .choice > select { flex: 1 1 14rem; min-width: 0; }
 .choice > .choice-other { flex: 1 1 12rem; min-width: 0; }
 .checks { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: .25rem 0 .5rem; }
+
+/* Dashboard: TRT tiles that need attention */
+.tiles > .tile.tile--warn { border-color: #f5dfae; background: #fffaf0; }
+.tiles > .tile.tile--bad { border-color: #f3c1bb; background: #fff6f5; }

@@ -1,7 +1,7 @@
 {
-  "name": "ChartReady",
+  "name": "ChartReady TRT",
   "short_name": "ChartReady",
-  "description": "Behavioral health EHR",
+  "description": "EHR for TRT and men's health clinics",
   "id": "/ehr",
   "start_url": "/ehr",
   "scope": "/ehr",

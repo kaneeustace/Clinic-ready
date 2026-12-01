@@ -1,4 +1,4 @@
-/* Clinic Ready EHR service worker.
+/* ChartReady TRT service worker.
  * Makes the EHR installable as a home-screen app. It deliberately caches NOTHING with patient information:
  * every request goes to the network, and only a static "you're offline" page (no PHI) is stored, shown when
  * the phone has no connection. */

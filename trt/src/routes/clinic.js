@@ -6,7 +6,8 @@
  *   POST /admin/clinic               save details
  *   POST /admin/clinic/logo          upload logo (image_data = PNG/JPEG/WebP data URL from ehr.js; resized in the browser)
  *   POST /admin/clinic/logo/delete   remove logo
- *   GET  /admin/lists                Clinic lists: rooms, programs and therapy groups (admin)
+ *   POST /admin/clinic/portal        patient portal options (signed notes shown or not)
+ *   GET  /admin/lists                Clinic lists: rooms and locations (admin)
  *   POST /admin/lists                add / rename / move / remove a list item
  *   GET  /brand/logo                 the logo image (public: shown on the sign-in page; not PHI). Mounted in app.js.
  */
@@ -22,14 +23,12 @@ const router = express.Router();
 const adminOnly = requirePerm("admin");
 const MAX_LOGO = 1024 * 1024;
 
-// Common NUCC taxonomy codes for behavioral health practices. "Other" accepts any valid code.
+// Common NUCC taxonomy codes for TRT and men's health practices. "Other" accepts any valid code.
 const TAXONOMIES = [
-  ["261QM0801X", "Mental Health Clinic"], ["261QR0405X", "Substance Use Disorder Rehabilitation Clinic"],
-  ["324500000X", "Substance Abuse Rehabilitation Facility"], ["320800000X", "Community Based Residential Treatment (Mental Illness)"],
-  ["251S00000X", "Community/Behavioral Health Agency"], ["101YM0800X", "Mental Health Counselor"],
-  ["101YA0400X", "Addiction (Substance Use Disorder) Counselor"], ["1041C0700X", "Clinical Social Worker"],
-  ["106H00000X", "Marriage & Family Therapist"], ["103T00000X", "Psychologist"], ["2084P0800X", "Psychiatry"],
-  ["363LP0808X", "Psychiatric/Mental Health Nurse Practitioner"],
+  ["261QM1300X", "Multi-Specialty Clinic/Center"], ["261QP2300X", "Primary Care Clinic/Center"], ["261Q00000X", "Clinic/Center"],
+  ["207Q00000X", "Family Medicine"], ["207R00000X", "Internal Medicine"], ["207RE0101X", "Endocrinology, Diabetes & Metabolism"],
+  ["208800000X", "Urology"], ["363LF0000X", "Nurse Practitioner, Family"], ["363LA2200X", "Nurse Practitioner, Adult Health"],
+  ["363A00000X", "Physician Assistant"], ["163W00000X", "Registered Nurse"],
 ].map(([value, label]) => ({ value, label: `${value} · ${label}` }));
 
 const LIMITS = { name: 120, tagline: 80, address1: 120, address2: 120, city: 80, state: 2, zip: 10, phone: 30, fax: 30, email: 120, website: 200, npi: 10, tax_id: 10, taxonomy: 10, color: 20 };
@@ -46,7 +45,7 @@ function validate(b) {
   if (v.npi && !npiValid(v.npi)) e.npi = "That isn't a valid 10-digit NPI (check digit doesn't match).";
   if (v.tax_id && !/^\d{2}-?\d{7}$/.test(v.tax_id)) e.tax_id = "Tax ID (EIN) is 9 digits, e.g. 86-1234567.";
   else if (v.tax_id) v.tax_id = v.tax_id.replace(/^(\d{2})-?(\d{7})$/, "$1-$2");
-  if (v.taxonomy && !/^[0-9]{3}[0-9A-Z]{6}X$/i.test(v.taxonomy)) e.taxonomy = "Taxonomy codes are 10 characters ending in X, e.g. 261QM0801X.";
+  if (v.taxonomy && !/^[0-9]{3}[0-9A-Z]{6}X$/i.test(v.taxonomy)) e.taxonomy = "Taxonomy codes are 10 characters ending in X, e.g. 261QM1300X.";
   if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) e.email = "Enter a valid email address.";
   if (v.website && !/^https?:\/\/[^\s]+$/i.test(v.website)) e.website = "Start the website with https://";
   if (!COLORS[v.color]) v.color = "blue";
@@ -87,7 +86,7 @@ function clinicPage(req, res, { v = null, e = {}, logoError = null } = {}, statu
           ${Object.keys(e).length ? html`<div class="alert alert--error" role="alert">Please fix the highlighted fields.</div>` : ""}
           <div class="form-grid">
             <div class="span-all">${field(v, e, "name", "Clinic name", { attrs: "required" })}</div>
-            <div class="span-all">${field(v, e, "tagline", "Tagline", { hint: "(shown under the name, e.g. Behavioral Health)" })}</div>
+            <div class="span-all">${field(v, e, "tagline", "Tagline", { hint: "(shown under the name, e.g. Men's health & TRT)" })}</div>
             <div class="span-all">${field(v, e, "address1", "Street address")}</div>
             <div class="span-all">${field(v, e, "address2", "Suite / unit")}</div>
             ${field(v, e, "city", "City")}
@@ -99,7 +98,7 @@ function clinicPage(req, res, { v = null, e = {}, logoError = null } = {}, statu
             ${field(v, e, "website", "Website", { type: "url" })}
             ${field(v, e, "npi", "Group NPI (Type 2)", { attrs: 'inputmode="numeric"' })}
             ${field(v, e, "tax_id", "Tax ID (EIN)")}
-            <label for="taxonomy">Taxonomy code <span class="hint">(optional)</span> ${O.choice({ name: "taxonomy", list: TAXONOMIES, value: v.taxonomy || "", other: true, placeholder: "Choose a taxonomy…", otherPlaceholder: "10-character code, e.g. 261QM0801X" })}${err(e, "taxonomy")}</label>
+            <label for="taxonomy">Taxonomy code <span class="hint">(optional)</span> ${O.choice({ name: "taxonomy", list: TAXONOMIES, value: v.taxonomy || "", other: true, placeholder: "Choose a taxonomy…", otherPlaceholder: "10-character code, e.g. 261QM1300X" })}${err(e, "taxonomy")}</label>
           </div>
           <fieldset><legend>Brand color</legend>
             <div class="row">${Object.entries(COLORS).map(([k, col]) => html`
@@ -123,43 +122,33 @@ function clinicPage(req, res, { v = null, e = {}, logoError = null } = {}, statu
           </form>
           ${c.hasLogo ? html`<form method="post" action="/ehr/admin/clinic/logo/delete" data-confirm="Remove the logo?">${csrfField(req)}<button class="btn btn--sm btn--ghost" type="submit">Remove logo</button></form>` : ""}
         </section>
-        ${programsCard(req)}
+        ${portalCard(req)}
       </div>`,
   }));
 }
 
-/** Optional programs a clinic can turn on. Off by default so a behavioral health clinic doesn't see medical tools. */
-function programsCard(req) {
-  const on = require("./trt").trtEnabled(req.db);
+/** Patient portal options. */
+function portalCard(req) {
   let portalNotes = true;
   try { const r = req.db.prepare("SELECT portal_notes FROM clinic_settings WHERE id = 1").get(); portalNotes = !r || r.portal_notes !== 0; } catch { portalNotes = true; }
   return html`
-    <form class="card stack" id="programs" method="post" action="/ehr/admin/clinic/programs">
+    <form class="card stack" id="portal" method="post" action="/ehr/admin/clinic/portal">
       ${csrfField(req)}
-      <h2>Programs</h2>
-      <p class="muted small">Turn on extra tools for the kinds of care your clinic provides.</p>
-      <label class="check"><input type="checkbox" name="trt_enabled" value="1" ${on ? raw("checked") : ""}>
-        <span><strong>Hormone therapy (testosterone replacement, TRT)</strong><br>
-        <span class="hint">Adds a Hormone therapy tab to each chart (regimen, labs, doses, vitals), a client list with labs and doses due, and a Schedule III stock record.</span></span></label>
+      <h2>Patient portal</h2>
       <label class="check"><input type="checkbox" name="portal_notes" value="1" ${portalNotes ? raw("checked") : ""}>
         <span><strong>Show signed visit notes in the patient portal</strong><br>
-        <span class="hint">Federal information-blocking rules generally expect clients to be able to see their notes. Psychotherapy notes are never shown.</span></span></label>
-      <div class="row"><button class="btn btn--sm btn--primary" type="submit">Save programs</button>${on ? html` <a class="btn btn--sm" href="/ehr/trt">Open hormone therapy</a>` : ""}</div>
+        <span class="hint">Federal information-blocking rules generally expect patients to be able to see their notes. Drafts are never shown.</span></span></label>
+      <div class="row"><button class="btn btn--sm btn--primary" type="submit">Save portal settings</button></div>
     </form>`;
 }
 
-router.post("/admin/clinic/programs", adminOnly, (req, res) => {
-  const trt = require("./trt");
-  const on = (req.body || {}).trt_enabled === "1";
-  const was = trt.trtEnabled(req.db);
-  trt.setTrtEnabled(req.db, on);
+router.post("/admin/clinic/portal", adminOnly, (req, res) => {
   const notes = (req.body || {}).portal_notes === "1" ? 1 : 0;
   const wasNotes = (req.db.prepare("SELECT portal_notes FROM clinic_settings WHERE id = 1").get() || {}).portal_notes;
   req.db.prepare("UPDATE clinic_settings SET portal_notes = ? WHERE id = 1").run(notes);
   if (wasNotes !== notes) audit(req, "update", "clinic_settings", 1, null, `portal notes ${notes ? "on" : "off"}`);
-  if (on !== was) audit(req, "update", "clinic_settings", 1, null, `trt ${on ? "on" : "off"}`);
-  req.flash("success", on ? "Hormone therapy is on. Each chart now has a Hormone therapy tab." : "Hormone therapy is off. Its records are kept and come back if you turn it on again.");
-  res.redirect("/ehr/admin/clinic#programs");
+  req.flash("success", notes ? "Signed notes are shown in the patient portal." : "Notes are hidden from the patient portal.");
+  res.redirect("/ehr/admin/clinic#portal");
 });
 
 router.get("/admin/clinic", adminOnly, (req, res) => clinicPage(req, res));
@@ -199,7 +188,7 @@ router.post("/admin/clinic/logo/delete", adminOnly, (req, res) => {
 /* ---------------- Appointment colors ---------------- */
 const { DEFAULTS: APPT_DEFAULTS, SWATCHES, HEX, apptColors } = require("../appt-colors");
 const APPT_TYPES = Object.keys(APPT_DEFAULTS);
-const typeName = (t) => t.replace(/_/g, " ").replace(/\b\w/, (c) => c.toUpperCase()).replace("eval", "evaluation").replace("med ", "medication ");
+const typeName = (t) => t.replace(/_/g, " ").replace(/\b\w/, (c) => c.toUpperCase());
 
 router.get("/admin/appointment-colors", adminOnly, (req, res) => {
   const colors = apptColors(req.db);
@@ -246,7 +235,7 @@ router.post("/admin/appointment-colors", adminOnly, (req, res) => {
   res.redirect("/ehr/admin/appointment-colors");
 });
 
-/* ---------------- Clinic lists (rooms, programs, groups) ---------------- */
+/* ---------------- Clinic lists (rooms) ---------------- */
 const { KINDS, getList } = require("../lists");
 const LIST_ACTIONS = ["add", "rename", "up", "down", "remove"];
 
@@ -260,7 +249,7 @@ router.get("/admin/lists", adminOnly, (req, res) => {
     title: "Clinic lists",
     active: "admin",
     body: html`
-      <div class="page-head"><div><h1>Clinic lists</h1><p>The rooms, programs and therapy groups offered in dropdowns across the EHR (schedule, level of care, group notes). Every dropdown also has an "Other" choice.</p></div>
+      <div class="page-head"><div><h1>Clinic lists</h1><p>The rooms and locations offered on the schedule. Every dropdown also has an "Other" choice.</p></div>
         <a class="btn btn--sm" href="/ehr/admin">Back to administration</a></div>
       ${Object.entries(KINDS).map(([kind, title]) => {
         const rows = listRows(req.db, kind);
@@ -358,7 +347,7 @@ function logoHandler(req, res) {
 function manifestHandler(base) {
   return (req, res) => {
     const c = getClinic(req.db);
-    const m = { ...base, name: c.name, short_name: c.name.length > 14 ? c.name.split(/\s+/)[0].slice(0, 14) : c.name, theme_color: base.theme_color };
+    const m = { ...base, name: c.name, description: `${c.name}: ${require("../product").PRODUCT.tagline}`, short_name: c.name.length > 14 ? c.name.split(/\s+/)[0].slice(0, 14) : c.name, theme_color: base.theme_color };
     res.type("application/manifest+json").set("Cache-Control", "no-cache").send(JSON.stringify(m));
   };
 }

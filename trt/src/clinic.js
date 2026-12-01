@@ -2,7 +2,7 @@
 /*
  * Clinic (practice) identity and branding: name, logo, address, NPI, tax ID and brand color.
  * One row in clinic_settings. Used by the app shell, login, printouts, superbills, emails and the
- * home-screen app name. Defaults come from EHR_CLINIC_NAME, then the product name (ChartReady).
+ * home-screen app name. Defaults come from EHR_CLINIC_NAME, then the product name (src/product.js).
  */
 const COLORS = {
   blue: { label: "Blue", primary: "#315de7", dark: "#2448c2", light: "#eaf0fe", ring: "rgba(49,93,231,.18)" },
@@ -32,7 +32,7 @@ function getClinic(db) {
     color: COLORS[c.color] ? c.color : "blue",
     hasLogo: !!(row && row.logo_bytes),
     logoUrl: row && row.logo_bytes ? `/ehr/brand/logo?v=${encodeURIComponent(c.updated_at || "")}` : null,
-    tagline: c.tagline || "Behavioral Health EHR",
+    tagline: c.tagline || require("./product").PRODUCT.tagline,
     addressLines: [c.address1, c.address2, cityLine].filter(Boolean),
     address: [c.address1, c.address2, cityLine].filter(Boolean).join(", "),
     billingReady: !!(c.npi && c.tax_id && c.address1),

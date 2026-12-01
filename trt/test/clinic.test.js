@@ -14,7 +14,7 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwA
 test("clinic settings: validated, saved, and shown across the app", async () => {
   const admin = await t.login("admin");
   assert.equal((await admin.get("/ehr/admin/clinic")).status, 200);
-  const base = { name: "Sunrise Counseling", tagline: "Behavioral Health", address1: "1 Main St", city: "Mesa", state: "az", zip: "85201",
+  const base = { name: "Summit Men's Health", tagline: "Men's health & TRT", address1: "1 Main St", city: "Mesa", state: "az", zip: "85201",
     phone: "(480) 555-0100", npi: "1234567890", tax_id: "861234567", color: "teal" };
   let r = await admin.post("/ehr/admin/clinic", base);
   assert.equal(r.status, 400);
@@ -24,13 +24,14 @@ test("clinic settings: validated, saved, and shown across the app", async () => 
   const row = t.db.prepare("SELECT * FROM clinic_settings WHERE id = 1").get();
   assert.deepEqual([row.state, row.tax_id, row.color], ["AZ", "86-1234567", "teal"]);
   const dash = await admin.get("/ehr");
-  assert.match(dash.text, /Sunrise Counseling/);
-  assert.match(dash.text, /<title>[^<]*Sunrise Counseling<\/title>/);
+  assert.match(dash.text, /Summit Men&#39;s Health/);
+  assert.match(dash.text, /<title>[^<]*Summit Men&#39;s Health<\/title>/);
   assert.match(dash.text, /--primary:#0f8f86/);
   const login = await t.client().get("/ehr/login");
-  assert.match(login.text, /Sunrise Counseling/);
+  assert.match(login.text, /Summit Men&#39;s Health/);
   const man = JSON.parse((await t.client().get("/ehr/manifest.webmanifest")).text);
-  assert.equal(man.name, "Sunrise Counseling");
+  assert.equal(man.name, "Summit Men's Health");
+  assert.match(man.description, /EHR for TRT and men's health clinics/);
   // Non-admins can't change it
   const clin = await t.login("nurse");
   assert.equal((await clin.post("/ehr/admin/clinic", base)).status, 403);
@@ -60,9 +61,9 @@ test("setup wizard names the clinic", async () => {
   try {
     assert.match(await (await fetch(base + "/ehr/setup")).text(), /Set up your clinic/);
     const r = await fetch(base + "/ehr/setup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ clinic_name: "Desert Bloom BH", name: "Owner", email: "o@desert.example", password: "Strong-Pass-2026!", confirm: "Strong-Pass-2026!" }).toString() });
+      body: new URLSearchParams({ clinic_name: "Desert Peak TRT", name: "Owner", email: "o@desert.example", password: "Strong-Pass-2026!", confirm: "Strong-Pass-2026!" }).toString() });
     assert.equal(r.status, 302);
-    assert.equal(db.prepare("SELECT name FROM clinic_settings").get().name, "Desert Bloom BH");
+    assert.equal(db.prepare("SELECT name FROM clinic_settings").get().name, "Desert Peak TRT");
   } finally { await new Promise((r) => server.close(r)); }
 });
 
@@ -74,7 +75,7 @@ test("ops status: token required, counts only; customers page checks every clini
   const r = await c.request("GET", "/ops/status", undefined, { headers: { authorization: "Bearer test-token-0123456789abcdef" } });
   assert.equal(r.status, 200);
   const s = JSON.parse(r.text);
-  assert.equal(s.clinic, "Sunrise Counseling");
+  assert.equal(s.clinic, "Summit Men's Health");
   assert.ok(s.patients_active > 0 && s.users_active > 0);
   const names = t.db.prepare("SELECT last_name FROM patients").all().map((p) => p.last_name);
   for (const n of names) assert.ok(!r.text.includes(n), "no patient names in status");
@@ -83,7 +84,7 @@ test("ops status: token required, counts only; customers page checks every clini
   const remote = http.createServer((req, res) => {
     if (req.headers.authorization !== "Bearer remote-token") { res.statusCode = 404; return res.end("{}"); }
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ clinic: "Desert Bloom BH", version: "abc1234", setup_complete: true, users_active: 4, patients_active: 37,
+    res.end(JSON.stringify({ clinic: "Desert Peak TRT", version: "abc1234", setup_complete: true, users_active: 4, patients_active: 37,
       notes_signed_30d: 210, last_sign_in: "2026-11-09 18:00:00", storage_persistent: true, last_backup: null, ai_review: false, email: true, billing_details_complete: true }));
   });
   await new Promise((ok) => remote.listen(0, "127.0.0.1", ok));
@@ -93,10 +94,26 @@ test("ops status: token required, counts only; customers page checks every clini
   const admin = await t.login("admin");
   const page = await admin.get("/ehr/admin/customers");
   assert.equal(page.status, 200);
-  assert.match(page.text, /Desert Bloom BH/);
+  assert.match(page.text, /Desert Peak TRT/);
   assert.match(page.text, />37</);
   assert.match(page.text, /Gone Clinic[\s\S]*Down/);
   assert.match(page.text, /This copy/);
   assert.equal((await (await t.login("nurse")).get("/ehr/admin/customers")).status, 403);
   } finally { remote.closeAllConnections(); remote.close(); }
+});
+
+test("clinic settings: patient portal card replaces the Programs toggle", async () => {
+  const admin = await t.login("admin");
+  const page = await admin.get("/ehr/admin/clinic");
+  assert.match(page.text, /<h2>Patient portal<\/h2>/);
+  assert.doesNotMatch(page.text, /Programs|trt_enabled|Hormone therapy/);
+  let r = await admin.post("/ehr/admin/clinic/portal", {});
+  assert.equal(r.status, 302);
+  assert.equal(t.db.prepare("SELECT portal_notes FROM clinic_settings WHERE id = 1").get().portal_notes, 0);
+  assert.ok(t.db.prepare("SELECT 1 FROM audit_log WHERE entity_type = 'clinic_settings' AND detail = 'portal notes off'").get());
+  r = await admin.post("/ehr/admin/clinic/portal", { portal_notes: "1" });
+  assert.equal(t.db.prepare("SELECT portal_notes FROM clinic_settings WHERE id = 1").get().portal_notes, 1);
+  assert.equal((await admin.post("/ehr/admin/clinic/programs", { trt_enabled: "0" })).status, 404);
+  const clin = await t.login("nurse");
+  assert.equal((await clin.post("/ehr/admin/clinic/portal", {})).status, 403);
 });
