@@ -83,6 +83,14 @@ function main() {
   // Automatic check-in links before appointments (email/text; see src/checkin-reminders.js).
   require("./src/checkin-reminders").scheduleCheckinReminders(db);
 
+  // Launch readiness: say plainly in the log what still blocks real patient use (Administration → Launch readiness).
+  if (process.env.NODE_ENV === "production" && process.env.EHR_DEMO !== "1") {
+    try {
+      const b = require("./src/readiness").blockers(db);
+      if (b.length) console.warn(`[readiness] ${b.length} required item(s) before real patient use: ${b.map((x) => x.label).join("; ")}. See /ehr/admin/readiness.`);
+      else console.log("[readiness] All required launch checks pass.");
+    } catch (e) { console.warn("[readiness] check failed:", e.message); }
+  }
   createApp(db).listen(PORT, () => {
     console.log(`ChartReady running at http://localhost:${PORT}  (EHR: http://localhost:${PORT}/ehr)`);
   });

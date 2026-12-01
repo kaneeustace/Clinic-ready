@@ -164,6 +164,7 @@ router.get("/admin", adminOnly, (req, res) => {
             <li><a href="/ehr/admin/audit">Audit log</a></li>
             <li><a href="/ehr/admin/audit.csv">Export audit log (CSV)</a></li>
             <li><a href="/ehr/account">My account and password</a></li>
+            <li><a href="/ehr/admin/readiness"><strong>Launch readiness</strong> (check everything before real patients)</a></li>
             <li><a href="/ehr/admin/clinic">Clinic settings (name, logo, NPI, tax ID)</a></li>
             <li><a href="/ehr/admin/appointment-colors">Appointment colors</a></li>
             <li><a href="/ehr/admin/lists">Clinic lists (rooms, programs, groups)</a></li>
@@ -836,6 +837,29 @@ router.post("/account/mfa/recovery-codes", (req, res) => {
   res.send(page(req, { title: "Recovery codes", active: "account", body: html`
     <div class="page-head"><h1>New recovery codes</h1><p class="muted">Your previous recovery codes no longer work.</p></div>
     ${mfa.recoveryCodesPanel(codes, "/ehr/account")}` }));
+});
+
+/* ------------------------------------------------------------------ */
+/* Launch readiness (src/readiness.js)                                 */
+/* ------------------------------------------------------------------ */
+router.get("/admin/readiness", adminOnly, (req, res) => {
+  const list = require("../readiness").checks(req.db);
+  const required = list.filter((c) => c.level === "required");
+  const failing = required.filter((c) => !c.ok);
+  const groups = [...new Set(list.map((c) => c.group))];
+  audit(req, "view", "readiness", null, null, `${failing.length} blocking`);
+  const mark = (c) => (c.level === "reminder" ? html`<span class="badge badge--info">Confirm</span>`
+    : c.ok ? html`<span class="badge badge--good">Ready</span>` : c.level === "required" ? html`<span class="badge badge--bad">Needed</span>` : html`<span class="badge badge--warn">Recommended</span>`);
+  res.send(page(req, { title: "Launch readiness", active: "admin", body: html`
+    <div class="page-head"><div><h1>Launch readiness</h1><p>Everything that should be true before your clinic enters real patient information.</p></div>
+      <a class="btn btn--sm" href="/ehr/admin">Back to administration</a></div>
+    ${failing.length ? html`<div class="alert alert--error" role="alert"><strong>${failing.length} required item${failing.length === 1 ? "" : "s"} to finish before go-live.</strong></div>`
+      : html`<div class="alert alert--success" role="status"><strong>All required system checks pass.</strong> Confirm the agreements below, then you're ready.</div>`}
+    ${groups.map((g) => html`<section class="card"><h2>${g}</h2><div class="table-wrap"><table class="table">
+      <tbody>${list.filter((c) => c.group === g).map((c) => html`<tr>
+        <td style="width:8rem">${mark(c)}</td>
+        <td><strong>${c.label}</strong>${c.detail ? html`<br><span class="small muted">${c.detail}</span>` : ""}${!c.ok || c.level === "reminder" ? html`<br><span class="small">${c.fix}</span>` : ""}</td>
+      </tr>`)}</tbody></table></div></section>`)}` }));
 });
 
 module.exports = {
