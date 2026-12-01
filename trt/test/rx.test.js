@@ -155,11 +155,37 @@ test("controlled-substance rules, signing, print/reprint, medication list, renew
 });
 
 test("TRT tab links to prescriptions and the testosterone template", async () => {
-  t.db.prepare("UPDATE clinic_settings SET trt_enabled = 1 WHERE id = 1").run();
   const c = await t.login("provider");
   const tab = await c.get(`/ehr/patients/${pid}/trt`);
   assert.match(tab.text, /Write a testosterone prescription/);
   const form = await c.get(`/ehr/patients/${pid}/prescriptions?template=cypionate`);
   assert.match(form.text, /value="Testosterone cypionate"/);
   assert.match(form.text, /Inject 0\.5 mL \(100 mg\)/);
+});
+
+test("templates: testosterone and ancillary groups always listed; ancillary templates prefill form, route and unit from the dropdown lists", async () => {
+  const c = await t.login("provider");
+  const page = await c.get(`/ehr/patients/${pid}/prescriptions`);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /Testosterone \(TRT\):/);
+  assert.match(page.text, /Ancillary \(TRT\):/);
+  for (const key of ["anastrozole", "hcg", "enclomiphene", "clomiphene"]) assert.match(page.text, new RegExp(`prescriptions\\?template=${key}#write`));
+  const a = await c.get(`/ehr/patients/${pid}/prescriptions?template=anastrozole`);
+  assert.match(a.text, /name="drug"[^>]*value="Anastrozole"/);
+  assert.match(a.text, /value="0\.5 mg tablet"/);
+  assert.match(a.text, /<option value="Tablet" selected>/);
+  assert.match(a.text, /<option value="By mouth \(PO\)" selected>/);
+  assert.match(a.text, /<option value="tablets" selected>/);
+  assert.match(a.text, /twice weekly/);
+  const h = await c.get(`/ehr/patients/${pid}/prescriptions?template=hcg`);
+  assert.match(h.text, /<option value="Subcutaneous \(SC\)" selected>/);
+  assert.match(h.text, /<option value="vials" selected>/);
+  assert.match((await c.get(`/ehr/patients/${pid}/prescriptions?template=enclomiphene`)).text, /<option value="capsules" selected>/);
+  assert.match((await c.get(`/ehr/patients/${pid}/prescriptions?template=clomiphene`)).text, /value="Clomiphene citrate"/);
+  const O = require("../src/options");
+  const { TEMPLATES } = require("../src/routes/rx");
+  for (const x of TEMPLATES) {
+    if (x.dosage_form) assert.ok(O.DOSAGE_FORMS.includes(x.dosage_form), x.key);
+    if (x.route) assert.ok(O.MED_ROUTES.includes(x.route), x.key);
+  }
 });

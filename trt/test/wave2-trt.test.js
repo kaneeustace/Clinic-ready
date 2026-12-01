@@ -1,19 +1,14 @@
 "use strict";
-/* Wave 2 dropdowns: TRT (side effects, stop reason, ancillary meds, void reason, frequency, supplier) and level of care (payer, program, reviewer). */
+/* Wave 2 dropdowns: TRT side effects, stop reason, ancillary meds, void reason, frequency, supplier. */
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { start } = require("./helpers");
 const { today, addDays } = require("../src/views");
 
-let t, pid, lpid;
+let t, pid;
 before(async () => {
   t = await start();
-  t.db.prepare("UPDATE clinic_settings SET trt_enabled = 1 WHERE id = 1").run();
   pid = t.ctx.patients[3];
-  lpid = t.ctx.patients[4];
-  t.db.prepare("DELETE FROM loc_episodes WHERE patient_id = ?").run(lpid);
-  t.db.prepare("DELETE FROM loc_authorizations WHERE patient_id = ?").run(lpid);
-  t.db.prepare("DELETE FROM insurance_policies WHERE patient_id = ?").run(lpid);
 });
 after(async () => { await t.stop(); });
 
@@ -127,63 +122,4 @@ test("TRT void reason: dropdown with Other, required; supplier datalist lists su
   const dl = inv.text.match(/<datalist id="trt-suppliers">([\s\S]*?)<\/datalist>/)[1];
   assert.equal((dl.match(/value="Acme Pharma"/g) || []).length, 1);
   assert.match(dl, /value="Beta Wholesale"/);
-});
-
-test("LOC payer: client's policies first (primary pre-filled), standard payers, Other; plain text works", async () => {
-  t.db.prepare("INSERT INTO insurance_policies (patient_id, priority, payer_name, member_id, active) VALUES (?, 'secondary', 'Second Plan Co', 'S1', 1)").run(lpid);
-  t.db.prepare("INSERT INTO insurance_policies (patient_id, priority, payer_name, member_id, active) VALUES (?, 'primary', 'Mercy Care', 'P1', 1)").run(lpid);
-  t.db.prepare("INSERT INTO insurance_policies (patient_id, priority, payer_name, member_id, active) VALUES (?, 'primary', 'Old Plan', 'O1', 0)").run(lpid);
-  const c = await t.login("nurse");
-  let r = await c.post(`/ehr/patients/${lpid}/level-of-care`, { level: "iop", start_date: addDays(today(), -5), program: "Evening IOP" });
-  assert.equal(r.status, 302, r.text.slice(0, 300));
-  const tab = await c.get(`/ehr/patients/${lpid}/level-of-care`);
-  const sel = tab.text.match(/<select id="new-payer" name="payer"[\s\S]*?<\/select>/)[0];
-  assert.match(sel, /<optgroup label="This client&#39;s insurance"><option value="Mercy Care" selected>Mercy Care<\/option><option value="Second Plan Co">/);
-  assert.doesNotMatch(sel, /Old Plan/);
-  assert.equal((sel.match(/value="Mercy Care"/g) || []).length, 1, "client's payer not repeated in the standard list");
-  assert.match(sel, /<optgroup label="Commercial">/);
-  assert.match(sel, /value="__other"/);
-  const auth = () => t.db.prepare("SELECT * FROM loc_authorizations WHERE patient_id = ? ORDER BY id DESC LIMIT 1").get(lpid);
-  r = await c.post(`/ehr/patients/${lpid}/authorizations`, { level: "iop", status: "pending", unit_type: "sessions", payer: "Second Plan Co", reviewer: "Dana R." });
-  assert.equal(r.status, 302, r.text.slice(0, 300));
-  assert.equal(auth().payer, "Second Plan Co");
-  r = await c.post(`/ehr/patients/${lpid}/authorizations`, { level: "iop", status: "pending", unit_type: "sessions", payer: "__other", payer_other: "Tiny Local Plan" });
-  assert.equal(auth().payer, "Tiny Local Plan");
-  r = await c.post(`/ehr/patients/${lpid}/authorizations`, { level: "iop", status: "pending", unit_type: "sessions", payer: "Free Text Payer" });
-  assert.equal(auth().payer, "Free Text Payer");
-  // Saved non-listed payer shows in the edit form's Other box
-  const page = await c.get(`/ehr/patients/${lpid}/level-of-care`);
-  assert.match(page.text, new RegExp(`id="a${auth().id}-payer_other" value="Free Text Payer"`));
-});
-
-test("LOC program dropdown from clinic programs list with Other", async () => {
-  const c = await t.login("nurse");
-  const tab = await c.get(`/ehr/patients/${lpid}/level-of-care`);
-  const ep = t.db.prepare("SELECT * FROM loc_episodes WHERE patient_id = ? AND end_date IS NULL").get(lpid);
-  assert.equal(ep.program, "Evening IOP");
-  assert.match(tab.text, new RegExp(`<select id="ep${ep.id}-program" name="program"[^>]*>[\\s\\S]*?<option value="Evening IOP" selected>`));
-  assert.match(tab.text, /<select id="new-ep-program" name="program"[^>]*>[\s\S]*?Women&#39;s program[\s\S]*?value="__other"/);
-  let r = await c.post(`/ehr/patients/${lpid}/level-of-care/${ep.id}/edit`, { level: "iop", start_date: ep.start_date, program: "__other", program_other: "Veterans track" });
-  assert.equal(r.status, 302, r.text.slice(0, 300));
-  assert.equal(t.db.prepare("SELECT program FROM loc_episodes WHERE id = ?").get(ep.id).program, "Veterans track");
-  const page = await c.get(`/ehr/patients/${lpid}/level-of-care`);
-  assert.match(page.text, new RegExp(`id="ep${ep.id}-program_other" value="Veterans track"`));
-});
-
-test("LOC reviewer datalist: distinct reviewers saved for that payer", async () => {
-  const c = await t.login("nurse");
-  for (const [payer, reviewer] of [["Mercy Care", "Pat Q."], ["Mercy Care", "Pat Q."], ["Mercy Care", "Lee W."], ["Aetna", "Aetna Person"]]) {
-    const r = await c.post(`/ehr/patients/${lpid}/authorizations`, { level: "iop", status: "pending", unit_type: "sessions", payer, reviewer });
-    assert.equal(r.status, 302);
-  }
-  const tab = await c.get(`/ehr/patients/${lpid}/level-of-care`);
-  assert.match(tab.text, /name="reviewer"[^>]*list="new-reviewers"/);
-  const dl = tab.text.match(/<datalist id="new-reviewers">([\s\S]*?)<\/datalist>/)[1];
-  assert.equal((dl.match(/value="Pat Q\."/g) || []).length, 1);
-  assert.match(dl, /value="Lee W\."/);
-  assert.doesNotMatch(dl, /Aetna Person|Dana R\./);
-  const aetna = t.db.prepare("SELECT id FROM loc_authorizations WHERE patient_id = ? AND payer = 'Aetna'").get(lpid);
-  const dl2 = tab.text.match(new RegExp(`<datalist id="a${aetna.id}-reviewers">([\\s\\S]*?)</datalist>`))[1];
-  assert.match(dl2, /value="Aetna Person"/);
-  assert.doesNotMatch(dl2, /Pat Q\./);
 });

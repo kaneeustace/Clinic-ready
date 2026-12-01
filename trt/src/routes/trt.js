@@ -1,6 +1,6 @@
 "use strict";
 /*
- * Hormone therapy: testosterone replacement (TRT). Off by default; an administrator turns it on in Clinic settings.
+ * TRT: testosterone replacement therapy. The core module of ChartReady TRT; always on.
  *
  *   GET  /trt                                  enrolled clients: next dose, labs due, safety flags
  *   GET  /trt/inventory                        Schedule III stock: lots on hand, running record, receive/waste/adjust
@@ -64,7 +64,9 @@ const LABS = [
   { key: "lh", label: "LH", unit: "mIU/mL", max: 200 },
   { key: "fsh", label: "FSH", unit: "mIU/mL", max: 200 },
 ];
-const SYMPTOMS = [{ key: "energy", label: "Energy" }, { key: "libido", label: "Libido" }, { key: "mood", label: "Mood" }, { key: "sleep", label: "Sleep" }];
+/* Symptom scores, 0 (worst) to 10 (best). Keys are trt_visits columns; check-in and the visit note use the same list. */
+const SYMPTOMS = [{ key: "energy", label: "Energy" }, { key: "libido", label: "Libido" }, { key: "mood", label: "Mood" }, { key: "sleep", label: "Sleep" },
+  { key: "erectile", label: "Erections" }, { key: "focus", label: "Focus" }];
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isDate = (s) => DATE_RE.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
@@ -86,18 +88,14 @@ function numField(raw, { min = 0, max = 1e6, int = false, label = "This" } = {})
 }
 
 /* ------------------------------------------------------------------ */
-/* Feature switch, settings, lookups                                   */
+/* Settings, lookups                                                   */
 /* ------------------------------------------------------------------ */
 
-// ChartReady TRT: the module is always on. (WP-C removes trtEnabled/setTrtEnabled/requireEnabled.)
-// eslint-disable-next-line no-unused-vars
-function trtEnabled(db) {
-  return true;
-}
-function setTrtEnabled(db, on) {
-  db.prepare("INSERT OR IGNORE INTO clinic_settings (id, name) VALUES (1, ?)").run(require("../clinic").defaultName());
-  db.prepare("UPDATE clinic_settings SET trt_enabled = ? WHERE id = 1").run(on ? 1 : 0);
-}
+/** Compatibility shims: the module is always on in ChartReady TRT. Remove once no caller remains (clinic.js). */
+const trtEnabled = () => true;
+const setTrtEnabled = () => {};
+
+/** The single trt_settings row, created with the schema defaults on first use. */
 function settings(db) {
   db.prepare("INSERT OR IGNORE INTO trt_settings (id) VALUES (1)").run();
   return db.prepare("SELECT * FROM trt_settings WHERE id = 1").get();
@@ -106,14 +104,6 @@ function settings(db) {
 const canView = (u) => can(u, "clinical:read");
 const canWrite = (u) => can(u, "clinical:write");
 const gate = (fn) => (req, res, next) => (fn(req.user) ? next() : forbidden(req, res));
-
-/** 404 with a pointer to Clinic settings when the clinic hasn't turned the module on. */
-function requireEnabled(req, res, next) {
-  if (trtEnabled(req.db)) return next();
-  res.status(404).send(page(req, { title: "Hormone therapy is off", body: html`<div class="card stack"><h1>Hormone therapy is turned off</h1>
-    <p>This clinic hasn't turned on testosterone replacement (TRT) tools.${can(req.user, "admin") ? html` Turn them on in <a href="/ehr/admin/clinic#programs">Clinic settings → Programs</a>.` : " Ask an administrator to turn them on in Clinic settings."}</p>
-    <p><a href="/ehr">Back to dashboard</a></p></div>` }));
-}
 
 const staff = (db) => db.prepare("SELECT id, name, credentials FROM users WHERE active = 1 AND role IN ('admin', 'clinician') ORDER BY name").all();
 const staffLabel = (u) => `${u.name}${u.credentials ? `, ${u.credentials}` : ""}`;
@@ -178,7 +168,7 @@ function flagsFor(prog, labs, s, t = today()) {
 
 /** Chart banner pill (views.chartPage). */
 function bannerPill(db, user, patient) {
-  if (!canView(user) || !trtEnabled(db)) return "";
+  if (!canView(user)) return "";
   const prog = program(db, patient.id);
   if (!prog || prog.status === "stopped") return "";
   const flags = flagsFor(prog, labsFor(db, patient.id), settings(db));
@@ -197,6 +187,66 @@ function rxSummary(db, user, patient) {
   return html`<div class="trt-rx">
     <p class="small"><strong>Prescriptions:</strong> ${rows.length ? rows.map((r) => html`${r.drug} ${r.strength || ""} (${fmtDate(r.written_on)}, ${r.refills} refill${r.refills === 1 ? "" : "s"}) `) : html`<span class="muted">no active testosterone prescription</span>`}
       · <a href="${base}">All prescriptions</a>${writer ? html` · <a href="${base}?template=cypionate#write">Write a testosterone prescription</a>` : ""}</p></div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Trend charts: plain inline SVG, no scripts (the CSP allows none)    */
+/* ------------------------------------------------------------------ */
+
+const CHART = { w: 320, h: 130, l: 38, r: 10, t: 12, b: 22 };
+const INK = "#5d6b7e", LINE = "#315de7", ALERT = "#b42318", BAND = "#e8f5ee";
+const dayNum = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;
+const shortDate = (d) => { const [y, m, dd] = d.split("-"); return `${Number(m)}/${Number(dd)}/${y.slice(2)}`; };
+
+/**
+ * One small line chart. points: [{ d: "YYYY-MM-DD", v: number }] in any order. Optional fixed yMin/yMax,
+ * band: [low, high] shaded target range, limit: dashed alert line. Returns "" with no points.
+ */
+function trendChart({ id, title, unit = "", points, digits = 1, yMin = null, yMax = null, band = null, limit = null }) {
+  const pts = points.filter((p) => p.v != null && p.d).sort((a, b) => a.d.localeCompare(b.d));
+  if (!pts.length) return "";
+  const vals = pts.map((p) => p.v).concat(band || [], limit != null ? [limit] : []);
+  let lo = yMin != null ? yMin : Math.min(...vals), hi = yMax != null ? yMax : Math.max(...vals);
+  if (yMin == null || yMax == null) { const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.1 || 1; if (yMin == null) lo = Math.max(0, lo - pad); if (yMax == null) hi += pad; }
+  const x0 = dayNum(pts[0].d), x1 = dayNum(pts[pts.length - 1].d);
+  const { w, h, l, r, t, b } = CHART;
+  const X = (d) => (x1 === x0 ? (l + w - r) / 2 : l + ((dayNum(d) - x0) / (x1 - x0)) * (w - l - r));
+  const Y = (v) => t + (1 - (v - lo) / (hi - lo || 1)) * (h - t - b);
+  const f = (n) => Math.round(n * 10) / 10;
+  const latest = pts[pts.length - 1];
+  const label = `${title}: ${pts.length} result${pts.length === 1 ? "" : "s"} ${pts.length === 1 ? `on ${fmtDate(latest.d)}` : `from ${fmtDate(pts[0].d)} to ${fmtDate(latest.d)}`}, latest ${fmtNum(latest.v, digits)}${unit ? ` ${unit}` : ""}`
+    + `${limit != null ? `; alert above ${fmtNum(limit, digits)}` : ""}${band ? `; target ${fmtNum(band[0], 0)} to ${fmtNum(band[1], 0)}` : ""}`;
+  return html`<figure class="trt-trend" style="margin:0">
+    <figcaption class="small"><strong>${title}</strong>${unit ? html` <span class="muted">${unit}</span>` : ""} · latest <strong class="${limit != null && latest.v > limit ? "text-bad" : ""}">${fmtNum(latest.v, digits)}</strong></figcaption>
+    <svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-labelledby="${id}-t" focusable="false"><title id="${id}-t">${label}</title>
+      ${band ? raw(`<rect x="${l}" y="${f(Y(Math.min(band[1], hi)))}" width="${w - l - r}" height="${f(Math.max(0, Y(Math.max(band[0], lo)) - Y(Math.min(band[1], hi))))}" fill="${BAND}"/>`) : ""}
+      ${raw(`<line x1="${l}" y1="${h - b}" x2="${w - r}" y2="${h - b}" stroke="${INK}" stroke-width="0.5"/>`)}
+      ${raw(`<text x="${l - 4}" y="${f(Y(hi)) + 4}" font-size="10" text-anchor="end" fill="${INK}">${fmtNum(hi, digits)}</text><text x="${l - 4}" y="${f(Y(lo))}" font-size="10" text-anchor="end" fill="${INK}">${fmtNum(lo, digits)}</text>`)}
+      ${limit != null && limit >= lo && limit <= hi ? raw(`<line x1="${l}" y1="${f(Y(limit))}" x2="${w - r}" y2="${f(Y(limit))}" stroke="${ALERT}" stroke-width="1" stroke-dasharray="4 3"/>`) : ""}
+      ${pts.length > 1 ? raw(`<polyline points="${pts.map((p) => `${f(X(p.d))},${f(Y(p.v))}`).join(" ")}" fill="none" stroke="${LINE}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`) : ""}
+      ${raw(pts.map((p) => `<circle cx="${f(X(p.d))}" cy="${f(Y(p.v))}" r="3" fill="${limit != null && p.v > limit ? ALERT : LINE}"/>`).join(""))}
+      ${raw(`<text x="${l}" y="${h - 6}" font-size="10" fill="${INK}">${shortDate(pts[0].d)}</text>`)}
+      ${pts.length > 1 ? raw(`<text x="${w - r}" y="${h - 6}" font-size="10" text-anchor="end" fill="${INK}">${shortDate(latest.d)}</text>`) : ""}
+    </svg></figure>`;
+}
+
+/** Lab and symptom trends for the TRT tab. labs and visits are newest first. */
+function trendsCard(labs, visits, s) {
+  const labCharts = [
+    trendChart({ id: "tr-tt", title: "Total testosterone", unit: "ng/dL", digits: 0, band: [s.t_low, s.t_high], points: labs.map((l) => ({ d: l.drawn_on, v: l.total_t })) }),
+    trendChart({ id: "tr-hct", title: "Hematocrit", unit: "%", limit: s.hct_max, points: labs.map((l) => ({ d: l.drawn_on, v: l.hematocrit })) }),
+    trendChart({ id: "tr-psa", title: "PSA", unit: "ng/mL", digits: 2, limit: s.psa_max, points: labs.map((l) => ({ d: l.drawn_on, v: l.psa })) }),
+    trendChart({ id: "tr-e2", title: "Estradiol", unit: "pg/mL", points: labs.map((l) => ({ d: l.drawn_on, v: l.estradiol })) }),
+  ].filter(Boolean);
+  const symptomCharts = SYMPTOMS.map((x) => trendChart({ id: `tr-${x.key}`, title: x.label, unit: "0-10", digits: 0, yMin: 0, yMax: 10,
+    points: visits.map((v) => ({ d: v.visit_date, v: v[x.key] })) })).filter(Boolean);
+  if (!labCharts.length && !symptomCharts.length) return "";
+  return html`
+    <section class="card" id="trends" aria-labelledby="trt-trends">
+      <div class="card__head"><h2 id="trt-trends">Trends</h2><span class="muted small">Shaded = testosterone target · dashed red = alert level</span></div>
+      ${labCharts.length ? html`<h3 class="small muted">Labs</h3><div class="trt-trends" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:1rem">${labCharts}</div>` : ""}
+      ${symptomCharts.length ? html`<h3 class="small muted">Symptoms <span class="hint">(0 = worst, 10 = best)</span></h3><div class="trt-trends" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:1rem">${symptomCharts}</div>` : ""}
+    </section>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,6 +368,14 @@ function readVisit(b) {
   return { v, e, vals };
 }
 
+/** Where a visit-check row came from: staff entry, patient check-in, or a signed visit note (linked). */
+const SOURCE_LABEL = { staff: "Staff", checkin: "Check-in", note: "Visit note" };
+function sourceCell(r) {
+  const label = SOURCE_LABEL[r.source] || "Staff";
+  if (r.source === "note" && r.note_id) return html`<a href="/ehr/notes/${r.note_id}">${label}</a>`;
+  return html`${label}${r.source !== "checkin" && r.entered_name ? html`<br><span class="muted">${r.entered_name}</span>` : ""}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* Chart tab                                                           */
 /* ------------------------------------------------------------------ */
@@ -389,8 +447,9 @@ function trtTab(req, res, patient, { form = null, v = {}, e = {} } = {}, status 
           <div><dt>Labs due</dt><dd>${labsDue ? html`<span class="${labsDue < t ? "text-bad" : ""}">${fmtDate(labsDue)}</span>` : html`<span class="muted">—</span>`}</dd></div>
         </dl>` : html`<p class="muted">No testosterone therapy recorded for this client.</p>`}
       ${flags.length ? html`<ul class="trt-flags" aria-label="Alerts">${flags.map((f) => html`<li class="alert alert--${f.tone === "bad" ? "error" : f.tone === "warn" ? "warn" : "info"}">${f.text}</li>`)}</ul>` : ""}
-      ${prog && flags.some((f) => f.tone === "bad") ? html`<p class="hint">Alert levels are set by your medical director on the <a href="/ehr/trt/settings">hormone therapy settings</a> page. They are reminders, not orders.</p>` : ""}
+      ${prog && flags.some((f) => f.tone === "bad") ? html`<p class="hint">Alert levels are set by your medical director on the <a href="/ehr/trt/settings">TRT settings</a> page. They are reminders, not orders.</p>` : ""}
       ${rxSummary(db, u, patient)}
+      ${canWrite(u) ? html`<p class="row"><a class="btn btn--sm" href="${base}/notes/new?type=trt_visit">Write visit note</a>${prog && prog.status === "active" ? html` <a class="btn btn--sm btn--ghost" href="#doses">Record a dose</a>` : ""}</p>` : ""}
       ${programForm}
     </section>`;
 
@@ -478,13 +537,14 @@ function trtTab(req, res, patient, { form = null, v = {}, e = {} } = {}, status 
     <section class="card" id="visits" aria-labelledby="trt-visits">
       <div class="card__head"><h2 id="trt-visits">Vitals &amp; symptom check</h2><span class="muted small">0 = worst, 10 = best</span></div>
       ${visits.length ? html`<div class="table-wrap"><table class="table">
-        <thead><tr><th>Date</th><th>BP</th><th class="num">HR</th><th class="num">Weight</th>${SYMPTOMS.map((x) => html`<th class="num">${x.label}</th>`)}<th>Side effects</th></tr></thead>
+        <thead><tr><th>Date</th><th>BP</th><th class="num">HR</th><th class="num">Weight</th>${SYMPTOMS.map((x) => html`<th class="num">${x.label}</th>`)}<th>Side effects</th><th>Source</th></tr></thead>
         <tbody>${visits.map((r) => html`<tr>
           <td>${fmtDate(r.visit_date)}</td>
           <td class="${r.bp_sys >= 140 || r.bp_dia >= 90 ? "text-bad" : ""}">${r.bp_sys != null ? `${r.bp_sys}/${r.bp_dia}` : html`<span class="muted">—</span>`}</td>
           <td class="num">${r.heart_rate ?? ""}</td><td class="num">${r.weight_lb != null ? `${fmtNum(r.weight_lb)} lb` : ""}</td>
           ${SYMPTOMS.map((x) => html`<td class="num">${r[x.key] ?? ""}</td>`)}
           <td class="small">${r.side_effects || ""}</td>
+          <td class="small">${sourceCell(r)}</td>
         </tr>`)}</tbody></table></div>` : html`<p class="muted">No visit checks recorded.</p>`}
       ${canWrite(u) ? html`
         <details class="loc-action" ${form === "visit" ? raw("open") : ""}>
@@ -507,17 +567,15 @@ function trtTab(req, res, patient, { form = null, v = {}, e = {} } = {}, status 
         </details>` : ""}
     </section>`;
 
-  res.status(status).send(chartPage(req, patient, "trt", html`${programCard}${dosesCard}${labsCard}${visitsCard}`, { title: `Hormone therapy · ${patientName(patient)}` }));
+  res.status(status).send(chartPage(req, patient, "trt", html`${programCard}${trendsCard(labs, visits, s)}${dosesCard}${labsCard}${visitsCard}`, { title: `TRT · ${patientName(patient)}` }));
 }
 
-const chart = [requireEnabled];
-
-router.get("/patients/:id/trt", chart, gate(canView), (req, res) => {
+router.get("/patients/:id/trt", gate(canView), (req, res) => {
   const p = loadPatient(req, res);
   if (p) trtTab(req, res, p);
 });
 
-router.post("/patients/:id/trt/program", chart, gate(canWrite), (req, res) => {
+router.post("/patients/:id/trt/program", gate(canWrite), (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
   const db = req.db;
@@ -543,7 +601,7 @@ router.post("/patients/:id/trt/program", chart, gate(canWrite), (req, res) => {
   res.redirect(`/ehr/patients/${p.id}/trt`);
 });
 
-router.post("/patients/:id/trt/labs", chart, gate(canWrite), (req, res) => {
+router.post("/patients/:id/trt/labs", gate(canWrite), (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
   const { v, e, vals } = readLabs(req.body || {});
@@ -556,7 +614,7 @@ router.post("/patients/:id/trt/labs", chart, gate(canWrite), (req, res) => {
   res.redirect(`/ehr/patients/${p.id}/trt#labs`);
 });
 
-router.post("/patients/:id/trt/doses", chart, gate(canWrite), (req, res) => {
+router.post("/patients/:id/trt/doses", gate(canWrite), (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
   const db = req.db;
@@ -605,7 +663,7 @@ router.post("/patients/:id/trt/doses", chart, gate(canWrite), (req, res) => {
   res.redirect(`/ehr/patients/${p.id}/trt#doses`);
 });
 
-router.post("/patients/:id/trt/doses/:did/void", chart, gate(canWrite), (req, res) => {
+router.post("/patients/:id/trt/doses/:did/void", gate(canWrite), (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
   const db = req.db;
@@ -626,7 +684,7 @@ router.post("/patients/:id/trt/doses/:did/void", chart, gate(canWrite), (req, re
   res.redirect(`/ehr/patients/${p.id}/trt#doses`);
 });
 
-router.post("/patients/:id/trt/visits", chart, gate(canWrite), (req, res) => {
+router.post("/patients/:id/trt/visits", gate(canWrite), (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
   const { v, e, vals } = readVisit(req.body || {});
@@ -645,7 +703,7 @@ router.post("/patients/:id/trt/visits", chart, gate(canWrite), (req, res) => {
 
 function trtTabs(active) {
   const tabs = [["", "Clients"], ["/inventory", "Controlled-substance stock"], ["/settings", "Alert settings"]];
-  return html`<nav class="tabs" aria-label="Hormone therapy sections">${tabs.map(([path, label]) => html`<a href="/ehr/trt${path}" ${path === active ? raw('aria-current="page"') : ""}>${label}</a>`)}</nav>`;
+  return html`<nav class="tabs" aria-label="TRT sections">${tabs.map(([path, label]) => html`<a href="/ehr/trt${path}" ${path === active ? raw('aria-current="page"') : ""}>${label}</a>`)}</nav>`;
 }
 
 /** Rows for the overview (and the dashboard): every non-stopped program with its due dates and flags. */
@@ -663,16 +721,68 @@ function overviewRows(db, t = today()) {
   }).sort((a, b) => b.rank - a.rank);
 }
 
-router.get("/trt", requireEnabled, gate(canView), (req, res) => {
+/** Short regimen text, e.g. "Testosterone cypionate injection · 100 mg every 7 days". */
+const regimenText = (pr) => `${medLabel(pr.medication)}${pr.dose_mg != null ? ` · ${fmtNum(pr.dose_mg, 2)} mg` : ""}${pr.frequency_days ? ` every ${pr.frequency_days} days` : ""}`;
+
+/**
+ * Open lots that are low or expiring: on hand 2 mL or less, or expiring within 30 days (or already expired).
+ * Each row is a trt_lots row plus on_hand, received, and booleans expired, expiring, low. Soonest expiry first.
+ */
+function lowStock(db, t = today()) {
+  const soon = addDays(t, 30);
+  return lots(db)
+    .filter((l) => l.expiration <= soon || l.on_hand <= 2)
+    .map((l) => ({ ...l, expired: l.expiration < t, expiring: l.expiration >= t && l.expiration <= soon, low: l.on_hand <= 2 }));
+}
+
+/**
+ * Everything the home dashboard needs from the TRT module, for one user on date t.
+ * Patient lists are filled only for users with clinical:read (pass user = null for an internal, ungated call);
+ * stock is returned to every signed-in role. Shape:
+ *   { clinical: bool,
+ *     dosesDue: [{ patient_id, name, mrn, regimen, last (trt_doses row|null), next (date), late (next < t) }],  next <= t
+ *     labsDue:  [{ patient_id, name, mrn, due (date), overdue (due < t) }],                                         due <= t+14
+ *     review:   [{ patient_id, name, mrn, flags: [{ tone:"bad", key, text }] }],   any bad flag (hct, psa, psa_rise, labs_overdue)
+ *     stock:    lowStock(db, t),
+ *     counts:   { onTherapy, dosesDue, labsOverdue, labsDueSoon, labAlerts, review, stock } }
+ * labAlerts counts clients with a bad hct, psa or psa_rise flag. Lists are sorted most urgent first.
+ */
+function dashboardData(db, user, t = today()) {
+  const clinical = user == null || canView(user);
+  const stock = lowStock(db, t);
+  const rows = clinical ? overviewRows(db, t) : [];
+  const who = (pr) => ({ patient_id: pr.patient_id, name: patientName(pr), mrn: pr.mrn });
+  const dosesDue = rows.filter((r) => r.next && r.next <= t)
+    .map((r) => ({ ...who(r.pr), regimen: regimenText(r.pr), last: r.last, next: r.next, late: r.next < t }))
+    .sort((a, b) => a.next.localeCompare(b.next));
+  const labsDue = rows.filter((r) => r.labsDue && r.labsDue <= addDays(t, 14))
+    .map((r) => ({ ...who(r.pr), due: r.labsDue, overdue: r.labsDue < t }))
+    .sort((a, b) => a.due.localeCompare(b.due));
+  const review = rows.map((r) => ({ ...who(r.pr), flags: r.flags.filter((f) => f.tone === "bad") })).filter((r) => r.flags.length);
+  const LAB_KEYS = ["hct", "psa", "psa_rise"];
+  return {
+    clinical, dosesDue, labsDue, review, stock,
+    counts: {
+      onTherapy: rows.filter((r) => r.pr.status === "active").length,
+      dosesDue: dosesDue.length,
+      labsOverdue: labsDue.filter((x) => x.overdue).length,
+      labsDueSoon: labsDue.filter((x) => !x.overdue).length,
+      labAlerts: review.filter((r) => r.flags.some((f) => LAB_KEYS.includes(f.key))).length,
+      review: review.length,
+      stock: stock.length,
+    },
+  };
+}
+
+router.get("/trt", gate(canView), (req, res) => {
   const db = req.db;
   const t = today();
   const rows = overviewRows(db, t);
-  const stock = lots(db);
-  const lowOrExpiring = stock.filter((l) => l.expiration <= addDays(t, 30) || l.on_hand <= 2);
+  const lowOrExpiring = lowStock(db, t);
   audit(req, "view", "trt", null, null, "overview");
   const count = (fn) => rows.filter(fn).length;
-  res.send(page(req, { title: "Hormone therapy", active: "trt", body: html`
-    <div class="page-head"><div><h1>Hormone therapy</h1><p>Clients on testosterone replacement: who is due for a dose or labs, and who needs review.</p></div></div>
+  res.send(page(req, { title: "TRT", active: "trt", body: html`
+    <div class="page-head"><div><h1>TRT</h1><p>Clients on testosterone replacement: who is due for a dose or labs, and who needs review.</p></div></div>
     ${trtTabs("")}
     <div class="tiles">
       <div class="tile"><span class="tile__num">${count((r) => r.pr.status === "active")}</span><span class="tile__label">On therapy</span></div>
@@ -691,7 +801,7 @@ router.get("/trt", requireEnabled, gate(canView), (req, res) => {
           <td>${next ? html`<span class="${next < t ? "text-bad" : ""}">${fmtDate(next)}</span>` : html`<span class="muted">—</span>`}</td>
           <td>${labsDue ? html`<span class="${labsDue < t ? "text-bad" : ""}">${fmtDate(labsDue)}</span>` : html`<span class="muted">—</span>`}</td>
           <td>${flags.length ? flags.map((f) => html`<span class="badge badge--${f.tone === "bad" ? "bad" : f.tone === "warn" ? "warn" : "info"}" title="${f.text}">${f.text.split(":")[0]}</span> `) : html`<span class="badge badge--ok">OK</span>`}</td>
-        </tr>`)}</tbody></table></div>` : html`<p class="muted">No clients on hormone therapy yet. Open a client's chart and choose the <strong>Hormone therapy</strong> tab to start a program.</p>`}
+        </tr>`)}</tbody></table></div>` : html`<p class="muted">No clients on TRT yet. Open a client's chart and choose the <strong>TRT</strong> tab to start a program.</p>`}
     </section>` }));
 });
 
@@ -724,7 +834,7 @@ function inventoryPage(req, res, { form = null, v = {}, e = {} } = {}, status = 
   const lotOptions = (sel) => select("lot_id", opt(open.map((l) => ({ value: l.id, label: `${l.product} · lot ${l.lot_number} · ${ml(l.on_hand)} on hand` }))), sel);
   audit(req, "view", "trt_inventory", null, null);
   res.status(status).send(page(req, { title: "Controlled-substance stock", active: "trt", body: html`
-    <div class="page-head"><div><h1>Hormone therapy</h1><p>Testosterone is Schedule III. Every lot received, dose given, supply dispensed and amount wasted is kept here and can't be edited or deleted.</p></div>
+    <div class="page-head"><div><h1>TRT</h1><p>Testosterone is Schedule III. Every lot received, dose given, supply dispensed and amount wasted is kept here and can't be edited or deleted.</p></div>
       <a class="btn btn--sm" href="/ehr/trt/inventory.csv">Download record (CSV)</a></div>
     ${trtTabs("/inventory")}
     ${form ? errorSummary(e) : ""}
@@ -804,9 +914,9 @@ function inventoryPage(req, res, { form = null, v = {}, e = {} } = {}, status = 
     </section>` }));
 }
 
-router.get("/trt/inventory", requireEnabled, gate(canView), (req, res) => inventoryPage(req, res));
+router.get("/trt/inventory", gate(canView), (req, res) => inventoryPage(req, res));
 
-router.post("/trt/inventory/lots", requireEnabled, gate(canWrite), (req, res) => {
+router.post("/trt/inventory/lots", gate(canWrite), (req, res) => {
   const b = req.body || {};
   const v = {};
   for (const k of ["ndc", "lot_number", "expiration", "concentration_mg_ml", "quantity_ml", "received_on", "supplier", "invoice"]) v[k] = str(b[k], 120);
@@ -840,7 +950,7 @@ router.post("/trt/inventory/lots", requireEnabled, gate(canWrite), (req, res) =>
   res.redirect("/ehr/trt/inventory");
 });
 
-router.post("/trt/inventory/waste", requireEnabled, gate(canWrite), (req, res) => {
+router.post("/trt/inventory/waste", gate(canWrite), (req, res) => {
   const db = req.db;
   const b = req.body || {};
   const v = { lot_id: str(b.lot_id, 10), quantity_ml: str(b.quantity_ml, 12), witness_id: str(b.witness_id, 10),
@@ -863,7 +973,7 @@ router.post("/trt/inventory/waste", requireEnabled, gate(canWrite), (req, res) =
   res.redirect("/ehr/trt/inventory");
 });
 
-router.post("/trt/inventory/adjust", requireEnabled, gate((u) => can(u, "admin")), (req, res) => {
+router.post("/trt/inventory/adjust", gate((u) => can(u, "admin")), (req, res) => {
   const db = req.db;
   const b = req.body || {};
   const v = { lot_id: str(b.lot_id, 10), quantity_ml: str(b.quantity_ml, 12),
@@ -883,7 +993,7 @@ router.post("/trt/inventory/adjust", requireEnabled, gate((u) => can(u, "admin")
   res.redirect("/ehr/trt/inventory");
 });
 
-router.post("/trt/inventory/lots/:lid/close", requireEnabled, gate(canWrite), (req, res) => {
+router.post("/trt/inventory/lots/:lid/close", gate(canWrite), (req, res) => {
   const db = req.db;
   const lot = db.prepare("SELECT * FROM trt_lots WHERE id = ? AND closed_at IS NULL").get(Number(req.params.lid));
   if (!lot) return notFound(req, res, "Lot");
@@ -894,7 +1004,7 @@ router.post("/trt/inventory/lots/:lid/close", requireEnabled, gate(canWrite), (r
   res.redirect("/ehr/trt/inventory");
 });
 
-router.get("/trt/inventory.csv", requireEnabled, gate(canView), (req, res) => {
+router.get("/trt/inventory.csv", gate(canView), (req, res) => {
   const rows = ledgerRows(req.db, null, 100000).reverse();
   const q = require("./rx").csvField;
   const lines = [["date", "event", "product", "lot", "quantity_ml", "client_mrn", "recorded_by", "witness", "reason", "recorded_at"].join(",")];
@@ -921,8 +1031,8 @@ function settingsPage(req, res, { v = null, e = {} } = {}, status = 200) {
   const s = settings(req.db);
   v = v || s;
   const admin = can(req.user, "admin");
-  res.status(status).send(page(req, { title: "Hormone therapy settings", active: "trt", body: html`
-    <div class="page-head"><div><h1>Hormone therapy</h1><p>When the app raises an alert, and when labs come due. Your medical director should confirm these.</p></div></div>
+  res.status(status).send(page(req, { title: "TRT settings", active: "trt", body: html`
+    <div class="page-head"><div><h1>TRT</h1><p>When the app raises an alert, and when labs come due. Your medical director should confirm these.</p></div></div>
     ${trtTabs("/settings")}
     <form class="card stack" method="post" action="/ehr/trt/settings" novalidate>
       ${csrfField(req)}${errorSummary(e)}
@@ -931,13 +1041,13 @@ function settingsPage(req, res, { v = null, e = {} } = {}, status = 200) {
         <label>${f.label}<input type="number" step="any" name="${f.key}" value="${v[f.key] ?? ""}" min="${f.min}" max="${f.max}">${f.hint ? html`<span class="hint">${f.hint}</span>` : ""}${errText(e, f.key)}</label>`)}
       </div></fieldset>
       ${admin ? html`<div class="form-actions"><button class="btn btn--primary" type="submit">Save settings</button></div>` : html`<p class="hint">Only an administrator can change these.</p>`}
-      <p class="small muted">Defaults follow the Endocrine Society clinical practice guideline <em>Testosterone Therapy in Men with Hypogonadism</em> (Bhasin et al., J Clin Endocrinol Metab 2018). Alerts are reminders for the prescriber, not treatment decisions.</p>
+      <p class="small muted">Defaults follow the Endocrine Society clinical practice guideline <em>Testosterone Therapy in Men with Hypogonadism</em> (Bhasin et al., J Clin Endocrinol Metab 2018) and the AUA guideline <em>Evaluation and Management of Testosterone Deficiency</em> (Mulhall et al., J Urol 2018). Your medical director confirms them. Alerts are reminders for the prescriber, not treatment decisions.</p>
     </form>` }));
 }
 
-router.get("/trt/settings", requireEnabled, gate(canView), (req, res) => settingsPage(req, res));
+router.get("/trt/settings", gate(canView), (req, res) => settingsPage(req, res));
 
-router.post("/trt/settings", requireEnabled, gate((u) => can(u, "admin")), (req, res) => {
+router.post("/trt/settings", gate((u) => can(u, "admin")), (req, res) => {
   const b = req.body || {};
   const v = {}, e = {}, vals = {};
   for (const f of SETTING_FIELDS) {
@@ -951,8 +1061,12 @@ router.post("/trt/settings", requireEnabled, gate((u) => can(u, "admin")), (req,
   req.db.prepare(`UPDATE trt_settings SET ${SETTING_FIELDS.map((f) => `${f.key} = ?`).join(", ")}, updated_by = ?, updated_at = datetime('now') WHERE id = 1`)
     .run(...SETTING_FIELDS.map((f) => vals[f.key]), req.user.id);
   audit(req, "update", "trt_settings", 1, null);
-  req.flash("success", "Hormone therapy settings saved.");
+  req.flash("success", "TRT settings saved.");
   res.redirect("/ehr/trt/settings");
 });
 
-module.exports = { router, trtEnabled, setTrtEnabled, settings, flagsFor, nextDoseDue, nextLabsDue, bannerPill, overviewRows, MEDICATIONS };
+module.exports = {
+  router, settings, flagsFor, nextDoseDue, nextLabsDue, bannerPill, overviewRows, MEDICATIONS, LABS, SYMPTOMS,
+  program, labsFor, lastDose, lowStock, dashboardData, trendChart,
+  trtEnabled, setTrtEnabled, // compatibility shims only (always on); remove with their last callers
+};

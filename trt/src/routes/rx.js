@@ -48,6 +48,12 @@ const TEMPLATES = [
   { key: "cypionate", group: "Testosterone (TRT)", label: "Testosterone cypionate 200 mg/mL, 10 mL vial", drug: "Testosterone cypionate", strength: "200 mg/mL (10 mL multi-dose vial)", dosage_form: "Injectable solution (vial)", route: "Intramuscular (IM)", sig: "Inject 0.5 mL (100 mg) into the muscle once weekly.", quantity: 10, quantity_unit: "mL", days_supply: 140, refills: 1, schedule: "III", diagnosis: "E29.1" },
   { key: "enanthate", group: "Testosterone (TRT)", label: "Testosterone enanthate 200 mg/mL, 5 mL vial", drug: "Testosterone enanthate", strength: "200 mg/mL (5 mL multi-dose vial)", dosage_form: "Injectable solution (vial)", route: "Intramuscular (IM)", sig: "Inject 0.5 mL (100 mg) into the muscle once weekly.", quantity: 5, quantity_unit: "mL", days_supply: 70, refills: 1, schedule: "III", diagnosis: "E29.1" },
   { key: "gel", group: "Testosterone (TRT)", label: "Testosterone 1.62% gel, pump", drug: "Testosterone gel", strength: "1.62% (20.25 mg per pump)", dosage_form: "Topical gel (metered pump)", route: "Topical", sig: "Apply 4 pumps (81 mg) to the shoulders and upper arms once daily in the morning. Wash hands after.", quantity: 150, quantity_unit: "grams", days_supply: 60, refills: 2, schedule: "III", diagnosis: "E29.1" },
+  // Ancillary medications used alongside TRT (estradiol control, fertility / testicular volume, or T-raising alternatives).
+  // Most are off-label for this use and none is federally controlled; enclomiphene is not FDA-approved and is compounded.
+  { key: "anastrozole", group: "Ancillary (TRT)", label: "Anastrozole 0.5 mg tablets", drug: "Anastrozole", strength: "0.5 mg tablet", dosage_form: "Tablet", route: "By mouth (PO)", sig: "Take 1 tablet (0.5 mg) by mouth twice weekly.", quantity: 8, quantity_unit: "tablets", days_supply: 28, refills: 2, schedule: "", diagnosis: "E29.1" },
+  { key: "hcg", group: "Ancillary (TRT)", label: "hCG (chorionic gonadotropin) 10,000 units vial", drug: "Chorionic gonadotropin (hCG)", strength: "10,000 units per vial (reconstitute)", dosage_form: "Injectable solution (vial)", route: "Subcutaneous (SC)", sig: "Inject 500 units under the skin twice weekly.", quantity: 1, quantity_unit: "vials", days_supply: 70, refills: 1, schedule: "", diagnosis: "E29.1" },
+  { key: "enclomiphene", group: "Ancillary (TRT)", label: "Enclomiphene 12.5 mg capsules (compounded)", drug: "Enclomiphene citrate (compounded)", strength: "12.5 mg capsule", dosage_form: "Capsule", route: "By mouth (PO)", sig: "Take 1 capsule (12.5 mg) by mouth once daily.", quantity: 30, quantity_unit: "capsules", days_supply: 30, refills: 2, schedule: "", diagnosis: "E29.1" },
+  { key: "clomiphene", group: "Ancillary (TRT)", label: "Clomiphene citrate 50 mg tablets", drug: "Clomiphene citrate", strength: "50 mg tablet", dosage_form: "Tablet", route: "By mouth (PO)", sig: "Take 1 tablet (50 mg) by mouth every other day.", quantity: 15, quantity_unit: "tablets", days_supply: 30, refills: 2, schedule: "", diagnosis: "E29.1" },
   { key: "syringes", group: "Injection supplies", label: "Syringes 3 mL with 23G × 1 in needle", drug: "Syringe with needle", strength: "3 mL, 23G × 1 in", dosage_form: "Supply", route: "", sig: "Use one syringe per injection as directed.", quantity: 12, quantity_unit: "syringes", days_supply: 84, refills: 3, schedule: "", diagnosis: "" },
   { key: "drawing", group: "Injection supplies", label: "Drawing needles 18G × 1.5 in", drug: "Needle (drawing)", strength: "18G × 1.5 in", dosage_form: "Supply", route: "", sig: "Use one needle to draw up each dose.", quantity: 12, quantity_unit: "needles", days_supply: 84, refills: 3, schedule: "", diagnosis: "" },
 ];
@@ -250,7 +256,6 @@ function rxTab(req, res, patient, { v = null, e = {} } = {}, status = 200) {
   const writer = canWriteRx(db, u);
   const t = today();
   audit(req, "view", "prescription", null, patient.id, "list");
-  const trtOn = require("./trt").trtEnabled(db);
   if (!v) {
     const tpl = TEMPLATE[String(req.query.template || "")];
     const renew = /^\d+$/.test(String(req.query.renew || "")) ? db.prepare("SELECT * FROM prescriptions WHERE id = ? AND patient_id = ?").get(Number(req.query.renew), patient.id) : null;
@@ -299,7 +304,7 @@ function rxTab(req, res, patient, { v = null, e = {} } = {}, status = 200) {
   const dxList = db.prepare("SELECT icd10_code, description FROM diagnoses WHERE patient_id = ? AND status = 'active' ORDER BY is_primary DESC, id")
     .all(patient.id).map((d) => ({ value: d.icd10_code, label: `${d.icd10_code} · ${d.description}` }));
   const drugs = writer ? drugSuggestions(db) : [];
-  const groups = [...new Set(TEMPLATES.filter((x) => trtOn || x.group !== "Testosterone (TRT)").map((x) => x.group))];
+  const groups = [...new Set(TEMPLATES.map((x) => x.group))];
   const form = writer ? html`
     <section class="card" id="write" aria-labelledby="rx-new">
       <div class="card__head"><h2 id="rx-new">${v.renewed_from ? "Renew prescription" : "Write a prescription"}</h2></div>

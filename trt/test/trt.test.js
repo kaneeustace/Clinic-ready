@@ -14,34 +14,25 @@ after(async () => { await t.stop(); });
 
 const onHand = (lotId) => t.db.prepare("SELECT COALESCE(SUM(quantity_ml),0) AS q FROM trt_ledger WHERE lot_id = ?").get(lotId).q;
 
-test("off by default: no tab, no nav, pages explain how to turn it on", async () => {
-  t.db.prepare("UPDATE clinic_settings SET trt_enabled = 0 WHERE id = 1").run();
+test("always on: tab and roster open for clinicians without any switch; front desk can't open them", async () => {
+  assert.equal(trt.trtEnabled(t.db), true); // compatibility shim
+  assert.ok(trt.settings(t.db), "settings row is created lazily");
   const c = await t.login("nurse");
   const chart = await c.get(`/ehr/patients/${pid}`);
   assert.equal(chart.status, 200);
-  assert.doesNotMatch(chart.text, /Hormone therapy/);
-  const r = await c.get(`/ehr/patients/${pid}/trt`);
-  assert.equal(r.status, 404);
-  assert.match(r.text, /Hormone therapy is turned off/);
-  assert.equal((await c.get("/ehr/trt")).status, 404);
-});
-
-test("admin turns it on in Clinic settings; tab and nav appear; front desk can't open it", async () => {
-  const admin = await t.login("admin");
-  const page = await admin.get("/ehr/admin/clinic");
-  assert.match(page.text, /Hormone therapy \(testosterone replacement, TRT\)/);
-  let r = await admin.post("/ehr/admin/clinic/programs", { trt_enabled: "1" });
-  assert.equal(r.status, 302);
-  assert.equal(trt.trtEnabled(t.db), true);
-  assert.ok(t.db.prepare("SELECT 1 FROM audit_log WHERE entity_type = 'clinic_settings' AND detail = 'trt on'").get());
-
-  const c = await t.login("nurse");
-  const chart = await c.get(`/ehr/patients/${pid}`);
-  assert.match(chart.text, /href="\/ehr\/patients\/\d+\/trt"[^>]*>Hormone therapy/);
-  assert.match(chart.text, /href="\/ehr\/trt"/);
+  assert.match(chart.text, new RegExp(`href="/ehr/patients/${pid}/trt"`));
+  const tab = await c.get(`/ehr/patients/${pid}/trt`);
+  assert.equal(tab.status, 200);
+  assert.match(tab.text, /<title>TRT · /);
+  assert.doesNotMatch(tab.text, /turned off|Hormone therapy/);
+  for (const p of ["/ehr/trt", "/ehr/trt/inventory", "/ehr/trt/settings"]) {
+    const r = await c.get(p);
+    assert.equal(r.status, 200, p);
+    assert.match(r.text, /<h1>TRT<\/h1>/);
+  }
   const fd = await t.login("frontdesk");
   assert.equal((await fd.get(`/ehr/patients/${pid}/trt`)).status, 403);
-  assert.doesNotMatch((await fd.get(`/ehr/patients/${pid}`)).text, /Hormone therapy/);
+  assert.equal((await fd.get("/ehr/trt")).status, 403);
 });
 
 test("start a program (validated), banner pill, labs flags and labs due", async () => {
@@ -211,4 +202,104 @@ test("overview lists clients with alerts; visit check validates", async () => {
   r = await c.post(`/ehr/patients/${pid}/trt/program`, { status: "stopped", medication: "cypionate" });
   assert.equal(r.status, 400);
   assert.match(r.text, /Say why therapy stopped/);
+});
+
+test("visit check: erection and focus scores, row source (staff / check-in / note), trend charts, visit note shortcut", async () => {
+  const p = t.ctx.patients[6];
+  for (const tb of ["trt_visits", "trt_labs", "trt_doses", "trt_programs"]) t.db.prepare(`DELETE FROM ${tb} WHERE patient_id = ?`).run(p);
+  const c = await t.login("nurse");
+  let tab = await c.get(`/ehr/patients/${p}/trt`);
+  assert.match(tab.text, /name="erectile"/);
+  assert.match(tab.text, /name="focus"/);
+  assert.match(tab.text, new RegExp(`href="/ehr/patients/${p}/notes/new\\?type=trt_visit">Write visit note`));
+  assert.doesNotMatch(tab.text, /id="trends"/, "no trends card without data");
+  let r = await c.post(`/ehr/patients/${p}/trt/visits`, { visit_date: today(), erectile: "11" });
+  assert.equal(r.status, 400);
+  assert.match(r.text, /Erections must be between 0 and 10/);
+  r = await c.post(`/ehr/patients/${p}/trt/visits`, { visit_date: addDays(today(), -30), energy: "3", erectile: "2", focus: "4" });
+  assert.equal(r.status, 302);
+  r = await c.post(`/ehr/patients/${p}/trt/visits`, { visit_date: today(), energy: "7", erectile: "6", focus: "8" });
+  assert.equal(r.status, 302);
+  const row = t.db.prepare("SELECT * FROM trt_visits WHERE patient_id = ? ORDER BY id DESC").get(p);
+  assert.equal(row.erectile, 6);
+  assert.equal(row.focus, 8);
+  assert.equal(row.source, "staff");
+  // A check-in row and a note row
+  t.db.prepare("INSERT INTO trt_visits (patient_id, visit_date, energy, source) VALUES (?, ?, 5, 'checkin')").run(p, addDays(today(), -10));
+  const note = t.db.prepare("SELECT id FROM notes LIMIT 1").get();
+  if (note) t.db.prepare("INSERT INTO trt_visits (patient_id, visit_date, mood, source, note_id) VALUES (?, ?, 6, 'note', ?)").run(p, addDays(today(), -5), note.id);
+  // Labs for the lab trends
+  await c.post(`/ehr/patients/${p}/trt/labs`, { drawn_on: addDays(today(), -60), total_t: "300", hematocrit: "48", psa: "1.0" });
+  await c.post(`/ehr/patients/${p}/trt/labs`, { drawn_on: addDays(today(), -1), total_t: "650", hematocrit: "55", psa: "1.2" });
+  tab = await c.get(`/ehr/patients/${p}/trt`);
+  assert.equal(tab.status, 200);
+  assert.match(tab.text, /<th>Source<\/th>/);
+  assert.match(tab.text, /Check-in/);
+  if (note) assert.match(tab.text, new RegExp(`<a href="/ehr/notes/${note.id}">Visit note</a>`));
+  assert.match(tab.text, /<th class="num">Erections<\/th>/);
+  assert.match(tab.text, /id="trends"/);
+  assert.match(tab.text, /<svg viewBox="0 0 320 130"[^>]*role="img"/);
+  assert.match(tab.text, /<title id="tr-hct-t">Hematocrit: 2 results [^<]*latest 55 %; alert above \d+<\/title>/);
+  assert.match(tab.text, /<title id="tr-erectile-t">Erections: 2 results/);
+  assert.match(tab.text, /<polyline points="/);
+  assert.doesNotMatch(tab.text, /<script(?![^>]*src=)/, "no inline scripts");
+  // Front desk can't write notes: no shortcut for a read-only role
+  const bill = await t.login("billing");
+  const bt = await bill.get(`/ehr/patients/${p}/trt`);
+  if (bt.status === 200) assert.doesNotMatch(bt.text, /Write visit note/);
+});
+
+test("lowStock and dashboardData: doses due or late, labs due within 14 days or overdue, bad flags, stock; gated by role", async () => {
+  const td = today();
+  const p = t.ctx.patients[7];
+  for (const tb of ["trt_visits", "trt_labs", "trt_doses", "trt_programs"]) t.db.prepare(`DELETE FROM ${tb} WHERE patient_id = ?`).run(p);
+  // Started 100 days ago, weekly; last dose 9 days ago (late); no follow-up labs (overdue at day 90); baseline PSA 4.5 (bad).
+  t.db.prepare(`INSERT INTO trt_programs (patient_id, status, medication, dose_mg, route, frequency_days, start_date) VALUES (?, 'active', 'cypionate', 100, 'im', 7, ?)`).run(p, addDays(td, -100));
+  t.db.prepare("INSERT INTO trt_labs (patient_id, drawn_on, timing, total_t, psa) VALUES (?, ?, 'baseline', 220, 4.5)").run(p, addDays(td, -110));
+  t.db.prepare("INSERT INTO trt_doses (patient_id, given_on, kind, medication, dose_mg) VALUES (?, ?, 'administered', 'cypionate', 100)").run(p, addDays(td, -9));
+  // A lot with 1.5 mL left and one expiring in 10 days
+  const lot = (n, exp, ml) => {
+    const id = Number(t.db.prepare("INSERT INTO trt_lots (product, lot_number, expiration, concentration_mg_ml, received_on) VALUES ('Testosterone cypionate 200 mg/mL', ?, ?, 200, ?)").run(n, exp, td).lastInsertRowid);
+    t.db.prepare("INSERT INTO trt_ledger (lot_id, event, quantity_ml, occurred_on) VALUES (?, 'received', ?, ?)").run(id, ml, td);
+    return id;
+  };
+  const low = lot("LOW1", addDays(td, 300), 1.5), soon = lot("SOON1", addDays(td, 10), 10), fine = lot("FINE1", addDays(td, 300), 10);
+  const ls = trt.lowStock(t.db, td);
+  const byId = Object.fromEntries(ls.map((l) => [l.id, l]));
+  assert.ok(byId[low] && byId[low].low && !byId[low].expiring);
+  assert.ok(byId[soon] && byId[soon].expiring && !byId[soon].low && !byId[soon].expired);
+  assert.ok(!byId[fine]);
+  assert.equal(byId[low].on_hand, 1.5);
+
+  const d = trt.dashboardData(t.db, null, td);
+  assert.equal(d.clinical, true);
+  const dose = d.dosesDue.find((x) => x.patient_id === p);
+  assert.ok(dose, "dose due listed");
+  assert.equal(dose.next, addDays(td, -2));
+  assert.equal(dose.late, true);
+  assert.match(dose.regimen, /cypionate.*100 mg every 7 days/);
+  assert.equal(dose.last.given_on, addDays(td, -9));
+  const labs = d.labsDue.find((x) => x.patient_id === p);
+  assert.ok(labs && labs.overdue && labs.due === addDays(td, -10));
+  const rv = d.review.find((x) => x.patient_id === p);
+  assert.deepEqual(rv.flags.map((f) => f.key).sort(), ["labs_overdue", "psa"]);
+  assert.equal(d.counts.dosesDue, d.dosesDue.length);
+  assert.equal(d.counts.stock, d.stock.length);
+  assert.ok(d.counts.labAlerts >= 1 && d.counts.labsOverdue >= 1 && d.counts.onTherapy >= 1);
+  // The overview banner uses the same stock rule
+  const c = await t.login("nurse");
+  assert.match((await c.get("/ehr/trt")).text, new RegExp(`${ls.length} lots are low or expiring`));
+
+  // Front desk: stock only, no patient lists
+  const fdUser = t.db.prepare("SELECT * FROM users WHERE id = ?").get(t.ctx.users.frontdesk);
+  const f = trt.dashboardData(t.db, fdUser, td);
+  assert.equal(f.clinical, false);
+  assert.deepEqual([f.dosesDue.length, f.labsDue.length, f.review.length], [0, 0, 0]);
+  assert.equal(f.stock.length, ls.length);
+  const nurseUser = t.db.prepare("SELECT * FROM users WHERE id = ?").get(t.ctx.users.nurse);
+  assert.ok(trt.dashboardData(t.db, nurseUser, td).dosesDue.some((x) => x.patient_id === p));
+  assert.deepEqual(trt.SYMPTOMS.map((x) => x.key), ["energy", "libido", "mood", "sleep", "erectile", "focus"]);
+  assert.equal(trt.program(t.db, p).medication, "cypionate");
+  assert.equal(trt.labsFor(t.db, p).length, 1);
+  assert.equal(trt.lastDose(t.db, p).given_on, addDays(td, -9));
 });
