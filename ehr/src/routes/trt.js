@@ -894,7 +894,7 @@ router.post("/trt/inventory/lots/:lid/close", requireEnabled, gate(canWrite), (r
 
 router.get("/trt/inventory.csv", requireEnabled, gate(canView), (req, res) => {
   const rows = ledgerRows(req.db, null, 100000).reverse();
-  const q = (x) => { const s = String(x ?? ""); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s; };
+  const q = require("./rx").csvField;
   const lines = [["date", "event", "product", "lot", "quantity_ml", "client_mrn", "recorded_by", "witness", "reason", "recorded_at"].join(",")];
   for (const g of rows) lines.push([g.occurred_on, g.event, g.product, g.lot_number, fmtNum(g.quantity_ml, 2), g.mrn, g.user_name, g.witness_name, g.reason, g.created_at].map(q).join(","));
   audit(req, "export", "trt_inventory", null, null, `${rows.length} rows`);

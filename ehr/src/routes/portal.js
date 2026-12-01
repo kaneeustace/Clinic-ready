@@ -47,9 +47,11 @@ const str = (v, n = 500) => String(v ?? "").trim().slice(0, n);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const sys = (req, patientId) => ({ db: req.db, user: null, ip: req.ip, patientId });
 const paudit = (req, action, entity, id, patientId, detail = "portal") => audit({ db: req.db, user: req.user || null, ip: req.ip }, action, entity, id, patientId, detail);
+/** The site address configured by the operator (EHR_PUBLIC_URL, or Render's RENDER_EXTERNAL_URL), or "" when none is set. */
+const configuredBase = () => String(process.env.EHR_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
 function publicBase(req) {
   const proto = String(req.get("x-forwarded-proto") || req.protocol).split(",")[0].trim() === "https" ? "https" : req.protocol;
-  return String(process.env.EHR_PUBLIC_URL || `${proto}://${req.get("host")}`).replace(/\/+$/, "");
+  return configuredBase() || `${proto}://${req.get("host")}`.replace(/\/+$/, "");
 }
 const portalNotesOn = (db) => { try { const r = db.prepare("SELECT portal_notes FROM clinic_settings WHERE id = 1").get(); return !r || r.portal_notes !== 0; } catch { return true; } };
 
@@ -252,6 +254,8 @@ function completeSetup(kind) {
     const taken = req.db.prepare("SELECT patient_id FROM portal_accounts WHERE email = ?").get(v.email);
     if (taken && taken.patient_id !== p.id) return setupPage(req, res, row, { error: "That email is already used by another portal account. Use a different email, or call the clinic.", v, status: 400 });
     const existing = req.db.prepare("SELECT * FROM portal_accounts WHERE patient_id = ?").get(p.id);
+    // A password-reset link must not turn back on an account the clinic turned off (only a new staff invitation can).
+    if (kind === "reset" && (!existing || !existing.active)) return expiredLink(req, res);
     let accountId;
     if (existing) {
       req.db.prepare("UPDATE portal_accounts SET email = ?, password_hash = ?, active = 1, failed_logins = 0, locked_until = NULL WHERE id = ?").run(v.email, hashPassword(pw), existing.id);
@@ -260,7 +264,8 @@ function completeSetup(kind) {
     } else {
       accountId = Number(req.db.prepare("INSERT INTO portal_accounts (patient_id, email, password_hash) VALUES (?, ?, ?)").run(p.id, v.email, hashPassword(pw)).lastInsertRowid);
     }
-    req.db.prepare("UPDATE portal_tokens SET used_at = datetime('now') WHERE token_hash = ?").run(row.token_hash);
+    // Single use, and any other open invitation or reset link for this client stops working too.
+    req.db.prepare("UPDATE portal_tokens SET used_at = datetime('now') WHERE patient_id = ? AND used_at IS NULL").run(p.id);
     audit(sys(req), existing ? "portal_password_set" : "portal_account_created", "portal_account", accountId, p.id, kind);
     createSession(req, res, accountId);
     res.redirect("/portal");
@@ -284,11 +289,15 @@ clientRouter.post("/forgot", async (req, res) => {
   const email = str((req.body || {}).email, 200).toLowerCase();
   const acct = EMAIL_RE.test(email) ? req.db.prepare("SELECT * FROM portal_accounts WHERE email = ? AND active = 1").get(email) : null;
   const recent = acct ? req.db.prepare("SELECT COUNT(*) AS n FROM portal_tokens WHERE patient_id = ? AND kind = 'reset' AND created_at > datetime('now', '-1 hour')").get(acct.patient_id).n : 0;
-  if (acct && recent < 3 && mailer.mailConfig().enabled) {
+  // The link must not come from the Host header of an anonymous request (password-reset poisoning): in production
+  // only a configured site address is used, and without one no email is sent.
+  const base = configuredBase() || (process.env.NODE_ENV === "production" ? "" : publicBase(req));
+  if (acct && !base) console.warn("[portal] reset email not sent: set EHR_PUBLIC_URL (the site address) so reset links can be built safely.");
+  if (acct && base && recent < 3 && mailer.mailConfig().enabled) {
     const token = crypto.randomBytes(32).toString("base64url");
     req.db.prepare("INSERT INTO portal_tokens (token_hash, kind, patient_id, expires_at) VALUES (?, 'reset', ?, ?)").run(sha256(token), acct.patient_id, nowSql(RESET_MINUTES * 60));
     const c = getClinic(req.db);
-    const link = `${publicBase(req)}/portal/reset/${token}`;
+    const link = `${base}/portal/reset/${token}`;
     mailer.sendMail({ to: acct.email, subject: `Reset your ${c.name} portal password`,
       text: `Someone asked to reset the password for your ${c.name} patient portal account.\n\nSet a new password (link works for one hour):\n${link}\n\nIf this wasn't you, you can ignore this email.`,
       html: `<p>Someone asked to reset the password for your ${escHtml(c.name)} patient portal account.</p><p><a href="${escHtml(link)}">Set a new password</a> (works for one hour).</p><p>If this wasn't you, you can ignore this email.</p>` })
@@ -794,10 +803,12 @@ router.post("/patients/:id/portal/invite", requirePerm("patients:write"), (req, 
 router.post("/patients/:id/portal/invite/send", requirePerm("patients:write"), async (req, res) => {
   const p = loadPatient(req, res);
   if (!p) return;
-  const link = String((req.body || {}).link || "");
-  const m = /\/portal\/invite\/([A-Za-z0-9_-]{30,64})$/.exec(link);
+  const posted = String((req.body || {}).link || "");
+  const m = /\/portal\/invite\/([A-Za-z0-9_-]{30,64})$/.exec(posted);
   const row = m && req.db.prepare("SELECT * FROM portal_tokens WHERE token_hash = ? AND patient_id = ? AND kind = 'invite' AND used_at IS NULL AND expires_at > datetime('now')").get(sha256(m[1]), p.id);
   if (!row) { req.flash("error", "That invitation is no longer open. Create a new one."); return res.redirect(`/ehr/patients/${p.id}/portal`); }
+  // Rebuild the link from the token: the posted URL's host could point anywhere.
+  const link = `${publicBase(req)}/portal/invite/${m[1]}`;
   const c = getClinic(req.db);
   const via = (req.body || {}).via;
   try {
@@ -823,7 +834,12 @@ router.post("/patients/:id/portal/access", requirePerm("patients:write"), (req, 
   const acct = req.db.prepare("SELECT id FROM portal_accounts WHERE patient_id = ?").get(p.id);
   if (acct) {
     req.db.prepare("UPDATE portal_accounts SET active = ? WHERE id = ?").run(on, acct.id);
-    if (!on) { req.db.prepare("DELETE FROM portal_sessions WHERE account_id = ?").run(acct.id); req.db.prepare("DELETE FROM fhir_tokens WHERE portal_account_id = ?").run(acct.id); }
+    if (!on) {
+      req.db.prepare("DELETE FROM portal_sessions WHERE account_id = ?").run(acct.id);
+      req.db.prepare("DELETE FROM fhir_tokens WHERE portal_account_id = ?").run(acct.id);
+      // Open invitation / reset links would otherwise let someone turn the account back on.
+      req.db.prepare("UPDATE portal_tokens SET used_at = datetime('now') WHERE patient_id = ? AND used_at IS NULL").run(p.id);
+    }
     audit(req, "update", "portal_account", acct.id, p.id, on ? "enabled" : "disabled");
     req.flash("success", on ? "Portal access turned back on." : "Portal access turned off. The client was signed out.");
   }

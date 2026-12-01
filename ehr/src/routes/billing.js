@@ -252,8 +252,8 @@ function unchargedAppointments(db, { patientId = null, limit = 100 } = {}) {
 /** Notes that can be linked to a charge: the appointment's notes, else the patient's recent notes. */
 function linkableNotes(db, patientId, appt) {
   return appt
-    ? db.prepare(`SELECT id, type, status, service_date, signed_at, content FROM notes WHERE patient_id = ? AND appointment_id = ? ORDER BY id DESC`).all(patientId, appt.id)
-    : db.prepare(`SELECT id, type, status, service_date, signed_at, content FROM notes WHERE patient_id = ? AND type NOT IN ('roi','safety_plan')
+    ? db.prepare(`SELECT id, type, status, service_date, signed_at, content FROM notes WHERE patient_id = ? AND appointment_id = ? AND type <> 'psychotherapy' ORDER BY id DESC`).all(patientId, appt.id)
+    : db.prepare(`SELECT id, type, status, service_date, signed_at, content FROM notes WHERE patient_id = ? AND type NOT IN ('roi','safety_plan','psychotherapy')
         ORDER BY COALESCE(service_date, substr(created_at, 1, 10)) DESC, id DESC LIMIT 30`).all(patientId);
 }
 
@@ -774,7 +774,8 @@ router.post("/patients/:id/charges", write, (req, res) => {
   let note = null;
   if (values.note_id) {
     const nid = toInt(values.note_id);
-    note = nid ? db.prepare("SELECT * FROM notes WHERE id = ? AND patient_id = ?").get(nid, patient.id) : null;
+    // Psychotherapy notes are kept apart from the billing record (45 CFR 164.501) and never support a charge.
+    note = nid ? db.prepare("SELECT * FROM notes WHERE id = ? AND patient_id = ? AND type <> 'psychotherapy'").get(nid, patient.id) : null;
     if (!note) errors.note_id = "Choose a note that belongs to this patient.";
     else if (appt && note.appointment_id && note.appointment_id !== appt.id) errors.note_id = "That note documents a different appointment.";
   }

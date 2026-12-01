@@ -66,7 +66,7 @@ function createApp(db) {
     if (mode === "clinic") return res.sendFile(path.join(SITE_ROOT, "index.html"));
     res.redirect("/software");
   });
-  app.use("/software", require("./routes/product").siteRouter);
+  app.use("/software", sameOrigin, require("./routes/product").siteRouter); // mounted before the global same-origin check
   app.get("/:page", (req, res, next) => {
     let name = req.params.page;
     if (!name.endsWith(".html")) name += ".html";

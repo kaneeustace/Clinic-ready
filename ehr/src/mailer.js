@@ -153,6 +153,8 @@ async function sendResend(cfg, { to, subject, text, html }) {
 /** Send one email. Throws on failure. */
 async function sendMail({ to, subject, text, html }, cfg = mailConfig(), opts = {}) {
   if (!cfg.enabled) throw new Error(`Email is not set up: ${cfg.reason}`);
+  // One address only: CR/LF, spaces, commas or angle brackets in it could inject SMTP commands or extra recipients.
+  if (/[\r\n]/.test(String(to || "")) || !/^[^\s<>,;"@]+@[^\s<>,;"@]+\.[^\s<>,;"@]+$/.test(addrOf(String(to || "")))) throw new Error("Invalid recipient address.");
   if (cfg.provider === "test") return testTransport({ from: cfg.from, to, subject, text, html });
   if (cfg.provider === "resend") return sendResend(cfg, { to, subject, text, html });
   return sendSmtp(cfg, { to, mime: buildMime({ from: cfg.from, to, subject, text, html }) }, opts);

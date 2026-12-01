@@ -408,6 +408,13 @@ router.post("/patients/:id/prescriptions", gate((u) => can(u, "clinical:write"))
 });
 
 /** "Save this pharmacy": the typed text is "Name, address"; skips one already on the list. Returns the new id or null. */
+/** One CSV cell: quoted when needed, with spreadsheet formulas (=, +, -, @, tab, CR at the start) neutralised. */
+function csvField(x) {
+  const s = String(x ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) return `"'${s.replace(/"/g, '""')}"`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
 function savePharmacyFromRx(db, v, userId) {
   const [name, ...rest] = v.pharmacy.split(",");
   const n = name.trim().slice(0, 160);
@@ -516,7 +523,7 @@ router.get("/prescriptions", gate((u) => can(u, "clinical:read")), (req, res) =>
     ORDER BY r.written_on DESC, r.id DESC LIMIT 2000`).all(...[from, ...(mine ? [req.user.id] : [])]);
   audit(req, req.query.format === "csv" ? "export" : "view", "prescription", null, null, `log ${rows.length}`);
   if (req.query.format === "csv") {
-    const q = (x) => { const s = String(x ?? ""); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s; };
+    const q = csvField;
     const lines = [["written_on", "rx_id", "client_mrn", "drug", "strength", "schedule", "quantity", "unit", "refills", "prescriber", "delivery", "status"].join(",")];
     for (const r of rows) lines.push([r.written_on, r.id, r.mrn, r.drug, r.strength, r.schedule, fmtQty(r.quantity), r.quantity_unit, r.refills, r.prescriber_name, r.delivery, r.status].map(q).join(","));
     return res.set("content-type", "text/csv; charset=utf-8").set("content-disposition", `attachment; filename="prescriptions-${today()}.csv"`).send(lines.join("\n") + "\n");
@@ -642,4 +649,4 @@ router.post("/admin/users/:id/prescriber", gate((u) => can(u, "admin")), (req, r
   res.redirect(`/ehr/admin/users/${user.id}/edit#prescribing`);
 });
 
-module.exports = { router, prescriberCard, prescribingCredential, autoEnablePrescriber, deaValid, toWords, expiresOn, TEMPLATES, canWriteRx };
+module.exports = { csvField, router, prescriberCard, prescribingCredential, autoEnablePrescriber, deaValid, toWords, expiresOn, TEMPLATES, canWriteRx };

@@ -305,12 +305,33 @@ router.get("/login", (req, res) => {
   res.send(loginPage(req));
 });
 
+/* Per-IP throttle on failed sign-ins. Account lockout alone doesn't stop password spraying (one guess against many
+ * accounts) or guessing at unknown emails, so after IP_MAX_FAILED failures in IP_WINDOW_MS an address must wait. */
+const IP_MAX_FAILED = 20;
+const IP_WINDOW_MS = 15 * 60e3;
+const ipFails = new Map();
+function ipBlocked(ip) { const f = ipFails.get(ip); return !!f && f.n >= IP_MAX_FAILED && f.until > Date.now(); }
+function ipFailed(ip) {
+  const now = Date.now();
+  if (ipFails.size > 10000) for (const [k, v] of ipFails) if (v.until < now) ipFails.delete(k);
+  const f = ipFails.get(ip) || { n: 0, until: 0 };
+  if (f.until < now) f.n = 0;
+  f.n += 1;
+  f.until = now + IP_WINDOW_MS;
+  ipFails.set(ip, f);
+}
+function resetLoginRateLimit() { ipFails.clear(); }
+
 router.post("/login", (req, res) => {
   const email = String(req.body.email || "").trim();
   const password = String(req.body.password || "");
   const next = typeof req.body.next === "string" && req.body.next.startsWith("/ehr") && !req.body.next.startsWith("//") ? req.body.next : "/ehr";
-  const user = req.db.prepare("SELECT * FROM users WHERE email = ?").get(email);
   const generic = "Email or password is incorrect.";
+  if (ipBlocked(req.ip)) {
+    audit(req, "login_throttled", null, null, null, "ip");
+    return res.status(429).send(loginPage(req, { error: "Too many failed sign-in attempts from your network. Wait 15 minutes and try again.", email }));
+  }
+  const user = req.db.prepare("SELECT * FROM users WHERE email = ?").get(email);
 
   if (user && user.locked_until && user.locked_until > isoNow()) {
     audit(req, "login_locked", "user", user.id);
@@ -319,6 +340,7 @@ router.post("/login", (req, res) => {
   // Always run a hash comparison to keep timing uniform.
   const ok = verifyPassword(password, user ? user.password_hash : hashPassword("timing-dummy-password"));
   if (!user || !ok || user.active !== 1) {
+    ipFailed(req.ip);
     if (user) {
       const failed = user.failed_logins + 1;
       const lock = failed >= MAX_FAILED ? isoNow(LOCK_MINUTES * 60e3) : null;
@@ -632,5 +654,5 @@ const mfa = {
 
 module.exports = {
   router, sessionMiddleware, csrfProtection, requireAuth, requirePerm, forbidden, can,
-  hashPassword, verifyPassword, passwordPolicyError, ROLES, ROLE_PERMS, csrfField, mfa,
+  hashPassword, verifyPassword, passwordPolicyError, ROLES, ROLE_PERMS, csrfField, mfa, resetLoginRateLimit,
 };
