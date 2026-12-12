@@ -30,7 +30,8 @@ test("schedule: cancellation reason is a dropdown; listed and typed-in (Other) r
   const a2 = Number((await c.post("/ehr/schedule", apptForm({ time: "13:00" }))).location.split("/").pop());
   const detail = await c.get(`/ehr/appointments/${a1}`);
   assert.match(detail.text, /<select id="reason" name="reason"/);
-  assert.match(detail.text, /Client illness/);
+  assert.match(detail.text, /Patient illness/);
+  assert.doesNotMatch(detail.text, /Client illness/);
   assert.match(detail.text, /name="reason_other"/);
   const st = (id) => t.db.prepare("SELECT status, notes FROM appointments WHERE id = ?").get(id);
 
@@ -53,7 +54,6 @@ test("schedule: cancellation reason is a dropdown; listed and typed-in (Other) r
 /* ---------------- Hormone therapy stock ---------------- */
 
 test("trt stock: product dropdown fills the strength; waste and correction reasons are dropdowns", async () => {
-  t.db.prepare("UPDATE clinic_settings SET trt_enabled = 1 WHERE id = 1").run();
   const c = await t.login("nurse");
   const inv = await c.get("/ehr/trt/inventory");
   assert.equal(inv.status, 200);
@@ -105,6 +105,7 @@ test("disclosure purpose is a dropdown (Other typed in), still required", async 
   assert.equal(pageRes.status, 200);
   assert.match(pageRes.text, /<select id="purpose" name="purpose" required/);
   assert.match(pageRes.text, /Treatment \/ coordination of care/);
+  assert.match(pageRes.text, /At the patient&#39;s request|At the patient's request/);
   const base = { disclosed_on: addDays(today(), -1), recipient: "County Health Dept", description: "Diagnosis and dates of service", basis: "public_health", method: "fax" };
   const count = () => t.db.prepare("SELECT COUNT(*) AS n FROM disclosures WHERE patient_id = ?").get(p).n;
   const n0 = count();
@@ -153,7 +154,7 @@ test("portal: new message needs a topic; ?topic= pre-selects it; blank subject u
   await b.get(path);
   const dob = t.db.prepare("SELECT dob FROM patients WHERE id = ?").get(pid).dob;
   portal.resetPortalRateLimit();
-  let r = await b.post(path, { dob, email: "dropdown-client@example.com", password: PW, confirm: PW, agree: "1" });
+  let r = await b.post(path, { dob, email: "dropdown-patient@example.com", password: PW, confirm: PW, agree: "1" });
   assert.equal(r.status, 302);
   await b.get("/portal");
 
@@ -172,7 +173,7 @@ test("portal: new message needs a topic; ?topic= pre-selects it; blank subject u
   assert.equal(r.location, "/portal/messages/new");
   assert.equal(count(), n0, "invalid topic rejected");
 
-  // Medication question: the client's prescriber hears about it (PHI-free), plus the primary clinician.
+  // Medication question: the patient's prescriber hears about it (PHI-free), plus the primary clinician.
   t.db.prepare("UPDATE users SET can_prescribe = 1, digest_email = 1 WHERE id = ?").run(t.ctx.users.provider);
   t.db.prepare(`INSERT INTO prescriptions (patient_id, prescriber_id, drug, sig, quantity, quantity_unit, delivery, written_on)
     VALUES (?, ?, 'Sertraline 50 mg', 'Take 1 daily', 30, 'tablet', 'print', ?)`).run(pid, t.ctx.users.provider, today());

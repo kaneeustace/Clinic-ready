@@ -74,10 +74,7 @@ function stateChoice(name, value, { defaultState = null, id = name, required = f
 /* Insurance                                                           */
 /* ------------------------------------------------------------------ */
 
-// AHCCCS health plans change with contract cycles: VERIFY against current AHCCCS contracts (keep src/payers.js in step).
 const PAYERS = [
-  ["Arizona Medicaid (AHCCCS)", ["Mercy Care", "Banner University Health Plans", "Arizona Complete Health – Complete Care Plan", "UnitedHealthcare Community Plan",
-    "Care1st", "Molina Complete Care of Arizona", "Health Choice / AzCH", "AHCCCS Fee-for-Service", "AIHP – American Indian Health Program", "DCS CHP"]],
   ["Medicare and military", ["Medicare", "Medicare Advantage", "TRICARE", "VA Community Care"]],
   ["Commercial", ["Aetna", "Blue Cross Blue Shield of Arizona", "Cigna / Evernorth", "UnitedHealthcare", "Optum Behavioral Health", "Humana", "Magellan Health", "Ambetter"]],
   ["No insurance", ["Self-pay"]],
@@ -99,33 +96,17 @@ const DOSAGE_FORMS = ["Tablet", "Extended-release tablet", "Orally disintegratin
 /* Staff credentials                                                   */
 /* ------------------------------------------------------------------ */
 
-// independent: can practice/supervise without co-sign; prescriber: prescriptive authority; edu: AHCCCS education modifier.
+// independent: can practice and sign on their own; prescriber: prescriptive authority (testosterone is Schedule III).
 const CREDENTIALS = [
-  { value: "LCSW", label: "LCSW · Licensed Clinical Social Worker", independent: true, edu: "HO" },
-  { value: "LMSW", label: "LMSW · Licensed Master Social Worker", edu: "HO" },
-  { value: "LBSW", label: "LBSW · Licensed Baccalaureate Social Worker", edu: "HN" },
-  { value: "LPC", label: "LPC · Licensed Professional Counselor", independent: true, edu: "HO" },
-  { value: "LAC", label: "LAC · Licensed Associate Counselor", edu: "HO" },
-  { value: "LMFT", label: "LMFT · Licensed Marriage and Family Therapist", independent: true, edu: "HO" },
-  { value: "LAMFT", label: "LAMFT · Licensed Associate MFT", edu: "HO" },
-  { value: "LISAC", label: "LISAC · Licensed Independent Substance Abuse Counselor", independent: true, edu: "HO" },
-  { value: "LASAC", label: "LASAC · Licensed Associate Substance Abuse Counselor", edu: "HO" },
-  { value: "LSAT", label: "LSAT · Licensed Substance Abuse Technician", edu: "HN" },
-  { value: "PhD", label: "PhD · Psychologist", independent: true, edu: "HP" },
-  { value: "PsyD", label: "PsyD · Psychologist", independent: true, edu: "HP" },
-  { value: "MD", label: "MD · Physician", independent: true, prescriber: true, edu: "HP" },
-  { value: "DO", label: "DO · Physician", independent: true, prescriber: true, edu: "HP" },
-  { value: "PMHNP-BC", label: "PMHNP-BC · Psychiatric Mental Health NP", independent: true, prescriber: true, edu: "HO" },
-  { value: "FNP-C", label: "FNP-C · Family Nurse Practitioner", independent: true, prescriber: true, edu: "HO" },
-  { value: "APRN", label: "APRN · Advanced Practice Registered Nurse", independent: true, prescriber: true, edu: "HO" },
-  { value: "PA-C", label: "PA-C · Physician Assistant", independent: true, prescriber: true, edu: "HO" },
-  { value: "RN", label: "RN · Registered Nurse", edu: "HN" },
+  { value: "MD", label: "MD · Physician", independent: true, prescriber: true },
+  { value: "DO", label: "DO · Physician", independent: true, prescriber: true },
+  { value: "FNP-C", label: "FNP-C · Family Nurse Practitioner", independent: true, prescriber: true },
+  { value: "AGNP-C", label: "AGNP-C · Adult-Gerontology Nurse Practitioner", independent: true, prescriber: true },
+  { value: "APRN", label: "APRN · Advanced Practice Registered Nurse", independent: true, prescriber: true },
+  { value: "PA-C", label: "PA-C · Physician Assistant", independent: true, prescriber: true },
+  { value: "RN", label: "RN · Registered Nurse" },
   { value: "LPN", label: "LPN · Licensed Practical Nurse" },
-  { value: "BHP", label: "BHP · Behavioral Health Professional" },
-  { value: "BHT", label: "BHT · Behavioral Health Technician", edu: "HN" },
-  { value: "BHPP", label: "BHPP · Behavioral Health Paraprofessional", edu: "HM" },
-  { value: "CPRS", label: "CPRS · Certified Peer Recovery Specialist" },
-  { value: "CADC", label: "CADC · Certified Alcohol and Drug Counselor" },
+  { value: "MA", label: "MA · Medical Assistant" },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -133,41 +114,41 @@ const CREDENTIALS = [
 /* ------------------------------------------------------------------ */
 
 const POS = [
-  { value: "11", label: "11 · Office" }, { value: "02", label: "02 · Telehealth, other than member's home" }, { value: "10", label: "10 · Telehealth, in member's home" },
-  { value: "12", label: "12 · Home" }, { value: "03", label: "03 · School" }, { value: "53", label: "53 · Community mental health center" },
-  { value: "57", label: "57 · Non-residential substance use treatment facility" }, { value: "55", label: "55 · Residential substance use treatment facility" },
-  { value: "49", label: "49 · Independent clinic" }, { value: "22", label: "22 · On-campus outpatient hospital" }, { value: "15", label: "15 · Mobile unit" },
-  { value: "04", label: "04 · Homeless shelter" }, { value: "09", label: "09 · Prison / correctional facility" }, { value: "99", label: "99 · Other place of service" },
+  { value: "11", label: "11 · Office" }, { value: "02", label: "02 · Telehealth, other than patient's home" }, { value: "10", label: "10 · Telehealth, in patient's home" },
+  { value: "12", label: "12 · Home" }, { value: "49", label: "49 · Independent clinic" }, { value: "22", label: "22 · On-campus outpatient hospital" },
+  { value: "81", label: "81 · Independent laboratory" }, { value: "99", label: "99 · Other place of service" },
 ];
 const MODIFIERS = [
-  ["Telehealth", [{ value: "95", label: "95 · Synchronous audio-video telehealth" }, { value: "GT", label: "GT · Interactive audio-video (AHCCCS / some payers)" },
-    { value: "93", label: "93 · Audio-only telehealth" }, { value: "FQ", label: "FQ · Audio-only (RHC/FQHC, some payers)" }]],
-  ["Clinician education (AHCCCS)", [{ value: "HM", label: "HM · Less than bachelor's degree" }, { value: "HN", label: "HN · Bachelor's degree" },
-    { value: "HO", label: "HO · Master's degree" }, { value: "HP", label: "HP · Doctoral degree" }]],
-  ["Program / setting", [{ value: "HQ", label: "HQ · Group setting" }, { value: "HR", label: "HR · Family/couple with client present" },
-    { value: "HS", label: "HS · Family/couple without client" }, { value: "HE", label: "HE · Mental health program" }, { value: "HF", label: "HF · Substance abuse program" },
-    { value: "HA", label: "HA · Child/adolescent program" }, { value: "HK", label: "HK · Specialized high-risk population" }]],
-  ["Other", [{ value: "GC", label: "GC · Service by a resident under a teaching physician" }, { value: "25", label: "25 · Significant, separate E/M service" },
-    { value: "59", label: "59 · Distinct procedural service" }, { value: "XE", label: "XE · Separate encounter" }, { value: "XS", label: "XS · Separate structure" },
-    { value: "XP", label: "XP · Separate practitioner" }, { value: "XU", label: "XU · Unusual non-overlapping service" }, { value: "KX", label: "KX · Requirements met / medical necessity documented" },
-    { value: "AF", label: "AF · Specialty physician" }, { value: "SA", label: "SA · Nurse practitioner with physician" }]],
+  ["Telehealth", [{ value: "95", label: "95 · Synchronous audio-video telehealth" }, { value: "93", label: "93 · Audio-only telehealth" },
+    { value: "GT", label: "GT · Interactive audio-video (some payers)" }]],
+  ["Drugs (single-dose vials)", [{ value: "JW", label: "JW · Drug amount discarded, not given" }, { value: "JZ", label: "JZ · No drug amount discarded" }]],
+  ["Other", [{ value: "25", label: "25 · Significant, separate E/M service" }, { value: "59", label: "59 · Distinct procedural service" },
+    { value: "XE", label: "XE · Separate encounter" }, { value: "XS", label: "XS · Separate structure" }, { value: "XP", label: "XP · Separate practitioner" },
+    { value: "XU", label: "XU · Unusual non-overlapping service" }, { value: "GC", label: "GC · Service by a resident under a teaching physician" },
+    { value: "KX", label: "KX · Requirements met / medical necessity documented" }, { value: "AF", label: "AF · Specialty physician" },
+    { value: "SA", label: "SA · Nurse practitioner with physician" }]],
 ];
-const BH_CODES = [
-  ["Psychotherapy and evaluation", [["90791", "Psychiatric diagnostic evaluation"], ["90792", "Psychiatric diagnostic evaluation with medical services"],
-    ["90832", "Psychotherapy, 30 minutes (16-37)"], ["90834", "Psychotherapy, 45 minutes (38-52)"], ["90837", "Psychotherapy, 60 minutes (53+)"],
-    ["90839", "Psychotherapy for crisis, first 60 minutes"], ["90840", "Psychotherapy for crisis, each additional 30 minutes"],
-    ["90846", "Family psychotherapy without the client"], ["90847", "Family psychotherapy with the client"], ["90853", "Group psychotherapy"],
-    ["90785", "Interactive complexity add-on"], ["96127", "Brief emotional/behavioral assessment (e.g. PHQ-9)"]]],
-  ["Medication management (E/M)", [["99202", "New patient office visit, straightforward"], ["99203", "New patient office visit, low complexity"],
-    ["99204", "New patient office visit, moderate complexity"], ["99212", "Established patient visit, straightforward"], ["99213", "Established patient visit, low complexity"],
-    ["99214", "Established patient visit, moderate complexity"], ["99215", "Established patient visit, high complexity"],
-    ["90833", "Psychotherapy add-on with E/M, 30 minutes"], ["90836", "Psychotherapy add-on with E/M, 45 minutes"], ["96372", "Therapeutic injection, IM or SC"]]],
-  ["HCPCS (Medicaid behavioral health)", [["H0001", "Alcohol and/or drug assessment"], ["H0004", "Behavioral health counseling, per 15 minutes"],
-    ["H0005", "Alcohol and/or drug group counseling"], ["H0015", "Intensive outpatient (alcohol/drug)"], ["H0020", "Methadone administration"],
-    ["H0025", "Behavioral health prevention education"], ["H0031", "Mental health assessment by non-physician"], ["H0034", "Medication training and support, per 15 minutes"],
-    ["H0038", "Self-help/peer services, per 15 minutes"], ["H2011", "Crisis intervention, per 15 minutes"], ["H2014", "Skills training and development, per 15 minutes"],
-    ["H2017", "Psychosocial rehabilitation, per 15 minutes"], ["H2019", "Therapeutic behavioral services, per 15 minutes"], ["S5150", "Unskilled respite care, per 15 minutes"],
-    ["T1016", "Case management, per 15 minutes"], ["T1019", "Personal care services, per 15 minutes"], ["J1071", "Testosterone cypionate, 1 mg"], ["J3121", "Testosterone enanthate, 1 mg"]]],
+/* CPT/HCPCS codes a TRT and men's health clinic bills. J-codes and S0189 are billed per mg (units = mg; S0189 per pellet). */
+const TRT_CODES = [
+  ["Office visits, new patient (E/M)", [["99202", "New patient office visit, straightforward"], ["99203", "New patient office visit, low complexity"],
+    ["99204", "New patient office visit, moderate complexity"], ["99205", "New patient office visit, high complexity"]]],
+  ["Office visits, established patient (E/M)", [["99211", "Established patient visit, minimal (nurse visit)"], ["99212", "Established patient visit, straightforward"],
+    ["99213", "Established patient visit, low complexity"], ["99214", "Established patient visit, moderate complexity"], ["99215", "Established patient visit, high complexity"]]],
+  ["Injections and drugs", [["96372", "Therapeutic injection, subcutaneous or intramuscular"], ["J1071", "Injection, testosterone cypionate, 1 mg"],
+    ["J3121", "Injection, testosterone enanthate, 1 mg"], ["J3145", "Injection, testosterone undecanoate, 1 mg"], ["S0189", "Testosterone pellet, 75 mg"]]],
+  ["Pellet insertion", [["11980", "Subcutaneous hormone pellet implantation"]]],
+  ["Labs and venipuncture", [["36415", "Routine venipuncture"], ["85014", "Hematocrit"], ["85018", "Hemoglobin"], ["85025", "Complete blood count (CBC) with differential"],
+    ["84403", "Testosterone, total"], ["84402", "Testosterone, free"], ["84153", "PSA, total"], ["82670", "Estradiol, total"],
+    ["80053", "Comprehensive metabolic panel"], ["80061", "Lipid panel"], ["83036", "Hemoglobin A1c"], ["84443", "TSH"],
+    ["83001", "FSH (follicle stimulating hormone)"], ["83002", "LH (luteinizing hormone)"], ["84270", "SHBG (sex hormone binding globulin)"]]],
+  ["Telehealth visits", [["98000", "Audio-video visit, new patient, straightforward"], ["98001", "Audio-video visit, new patient, low complexity"],
+    ["98002", "Audio-video visit, new patient, moderate complexity"], ["98003", "Audio-video visit, new patient, high complexity"],
+    ["98004", "Audio-video visit, established patient, straightforward"], ["98005", "Audio-video visit, established patient, low complexity"],
+    ["98006", "Audio-video visit, established patient, moderate complexity"], ["98007", "Audio-video visit, established patient, high complexity"],
+    ["98008", "Audio-only visit, new patient, straightforward"], ["98009", "Audio-only visit, new patient, low complexity"],
+    ["98010", "Audio-only visit, new patient, moderate complexity"], ["98011", "Audio-only visit, new patient, high complexity"],
+    ["98012", "Audio-only visit, established patient, straightforward"], ["98013", "Audio-only visit, established patient, low complexity"],
+    ["98014", "Audio-only visit, established patient, moderate complexity"], ["98015", "Audio-only visit, established patient, high complexity"]]],
 ].map(([g, items]) => [g, items.map(([value, description]) => ({ value, label: `${value} · ${description}`, description }))]);
 
 /* ------------------------------------------------------------------ */
@@ -199,21 +180,12 @@ const DISCHARGE_REASONS = ["Treatment goals met", "Client request / chose to end
   "Hospitalized long-term", "Deceased", "Administrative discharge", "Other"];
 
 /* ------------------------------------------------------------------ */
-/* Treatment plans                                                     */
-/* ------------------------------------------------------------------ */
-
-const PLAN_FREQUENCIES = ["Daily", "3x per week", "2x per week", "Weekly", "Every 2 weeks", "Every 3 weeks", "Monthly", "Every 2 months", "Quarterly", "As needed", "Ongoing (client practices daily)"];
-const SESSION_LENGTHS = ["16-37 minutes (90832)", "38-52 minutes (90834)", "53+ minutes (90837)", "15 minutes (per unit)", "30 minutes", "60 minutes (group, 90853)",
-  "50 minutes (family, 90846/90847)", "90 minutes", "3 hours (IOP)", "Not applicable"];
-const DURATIONS = ["30 days", "60 days", "90 days", "6 weeks", "8 weeks", "12 weeks", "16 weeks", "6 months", "9 months", "12 months", "Until next plan review", "Duration of the treatment plan", "Ongoing"];
-
-/* ------------------------------------------------------------------ */
 /* Schedule, records, portal                                           */
 /* ------------------------------------------------------------------ */
 
-const CANCEL_REASONS = ["Client illness", "Client schedule conflict / work", "Transportation", "Childcare", "Weather", "Forgot", "Clinician unavailable / sick",
-  "Insurance or authorization issue", "Client in crisis / hospitalized", "No longer needs services", "Rescheduled", "Other"];
-const DISCLOSURE_PURPOSES = ["Treatment / coordination of care", "Payment", "Health care operations", "At the client's request", "Required by law / court order",
+const CANCEL_REASONS = ["Patient illness", "Patient schedule conflict / work", "Transportation", "Childcare", "Weather", "Forgot", "Clinician unavailable / sick",
+  "Insurance or authorization issue", "Patient hospitalized", "No longer needs services", "Rescheduled", "Other"];
+const DISCLOSURE_PURPOSES = ["Treatment / coordination of care", "Payment", "Health care operations", "At the patient's request", "Required by law / court order",
   "Public health", "Health oversight / audit", "Abuse or neglect report", "Law enforcement", "Serious threat to health or safety (duty to warn)", "Research", "Other"];
 const PORTAL_TOPICS = [
   { value: "appointment", label: "Appointment request or change" }, { value: "cancel", label: "Cancel an appointment" },
@@ -232,7 +204,7 @@ const TRT_PRODUCTS = [
   { value: "Testosterone undecanoate 250 mg/mL (4 mL vial)", mgml: 250 },
 ].map((p) => ({ ...p, label: p.value }));
 const TRT_WASTE_REASONS = ["Expired", "Damaged / dropped / broken vial", "Partial dose left over (single-use vial)", "Contaminated / sterility broken",
-  "Drawn up but not given (client refused or left)", "Recalled by manufacturer", "Other"];
+  "Drawn up but not given (patient refused or left)", "Recalled by manufacturer", "Other"];
 const TRT_ADJUST_REASONS = ["Recount / counting error", "Data entry correction", "Overfill found in vial", "Spill or breakage not witnessed",
   "Suspected theft or loss (report to DEA, Form 106)", "Other"];
 
@@ -257,7 +229,7 @@ const GENDER_IDENTITIES = ["Female", "Male", "Transgender female / trans woman",
   "Two-spirit", "Questioning", "Prefer not to say"];
 
 // Prescriptions
-const RX_DISCONTINUE_REASONS = ["Dose change", "Side effects", "Not effective", "Course completed", "Client request", "Switched to another medication",
+const RX_DISCONTINUE_REASONS = ["Dose change", "Side effects", "Not effective", "Course completed", "Patient request", "Switched to another medication",
   "Cost or insurance", "Drug interaction", "Pregnancy / breastfeeding", "Lab results", "Other"];
 const RX_VOID_REASONS = ["Wrong client", "Wrong drug", "Wrong dose or quantity", "Duplicate entry", "Written in error / never sent", "Other"];
 const DAYS_SUPPLY = ["7", "14", "28", "30", "60", "84", "90"];
@@ -267,38 +239,15 @@ const SIG_ROUTES = ["by mouth", "under the tongue", "into the muscle", "under th
 const SIG_FREQUENCIES = ["once daily", "twice daily", "three times daily", "four times daily", "every morning", "at bedtime", "every other day", "once weekly",
   "every 2 weeks", "every 4 weeks", "as needed"];
 
-// Treatment plans
-const OBJECTIVE_UNITS = ["points (score)", "times per week", "times per day", "days per week", "% of days", "hours per night", "sessions attended",
-  "days abstinent", "panic attacks per week", "minutes per day", "out of 10 (self-rating)"];
-const MEASURE_METHODS = ["Standardized measure in session", "Client self-report", "Client log / diary", "Clinician observation", "Collateral report (family, school)",
-  "Lab / drug screen", "Attendance records", "Pharmacy / refill records"];
-const MEASURE_FREQUENCIES = ["Every session", "Weekly", "Every 2 weeks", "Monthly", "At each plan review"];
-const RESPONSIBLE_PEOPLE = ["Client", "Parent / guardian", "Spouse / partner", "Family member", "Peer support specialist", "Sponsor", "Case manager (outside agency)",
-  "Primary care provider", "Outside prescriber", "School staff"];
-const REVIEW_DAYS = [{ value: "30", label: "Every 30 days" }, { value: "60", label: "Every 60 days" }, { value: "90", label: "Every 90 days" },
-  { value: "180", label: "Every 6 months" }, { value: "365", label: "Every 12 months" }];
-const PROGRAM_LEVELS = ["Outpatient (OP)", "Intensive outpatient (IOP)", "Partial hospitalization (PHP)", "Residential", "Inpatient", "Withdrawal management",
-  "Supportive housing", "Early intervention", "Aftercare"];
-const SIGNATURE_DECLINED = ["Client refused to sign", "Unable to sign due to symptoms or capacity", "Not present (telehealth / remote review)", "Guardian not available",
-  "Language barrier, no interpreter available", "Will sign at next visit", "Other"];
-const REVIEW_PARTICIPANTS = ["Client", "Parent / guardian", "Family member", "Prescriber", "Case manager", "Peer support specialist", "Outside provider"];
-
 // Notes
 const DISCHARGE_STATUS = ["Improved", "Stable", "Unchanged", "Worsened", "Unknown (lost to follow-up)"];
-const CALOCUS_LEVELS = [{ value: "0", label: "Level 0 · Basic services" }, { value: "1", label: "Level 1 · Recovery maintenance and health management" },
-  { value: "2", label: "Level 2 · Low-intensity community-based services" }, { value: "3", label: "Level 3 · High-intensity community-based services" },
-  { value: "4", label: "Level 4 · Medically monitored non-residential" }, { value: "5", label: "Level 5 · Medically monitored residential" },
-  { value: "6", label: "Level 6 · Medically managed residential" }];
-const ROI_PURPOSES = ["Coordination of care", "Continuity of care / referral", "Family involvement in treatment", "Insurance / payment", "Legal / court",
-  "School", "Employer / disability", "At the client's request", "Other"];
-const COPY_GIVEN = ["Printed copy given", "Sent electronically / photo", "Client declined a copy", "Not given (will provide)"];
 const LANGUAGES = ["English", "Spanish", "Navajo", "Apache", "Tohono O'odham", "Vietnamese", "Chinese (Mandarin)", "Chinese (Cantonese)", "Arabic", "Tagalog",
   "Korean", "Russian", "French", "American Sign Language (ASL)"];
 
 // Hormone therapy
 const TRT_SIDE_EFFECTS = ["None reported", "Acne / oily skin", "Swelling / edema", "Breast tenderness / gynecomastia", "Mood changes / irritability",
   "Sleep apnea symptoms / snoring", "Injection site reaction", "Hair loss", "Reduced testicular size", "Headache", "Elevated blood pressure"];
-const TRT_STOP_REASONS = ["Client choice", "Hematocrit too high", "PSA high or rising", "Side effects", "Cost / insurance", "Fertility plans",
+const TRT_STOP_REASONS = ["Patient choice", "Hematocrit too high", "PSA high or rising", "Side effects", "Cost / insurance", "Fertility plans",
   "Symptoms resolved / not helpful", "Lost to follow-up", "Transferred care", "Other"];
 const TRT_ANCILLARY = ["Anastrozole", "hCG (human chorionic gonadotropin)", "Enclomiphene", "Clomiphene", "Finasteride"];
 const TRT_VOID_REASONS = ["Wrong client", "Duplicate entry", "Wrong date or dose entered", "Dose not actually given", "Other"];
@@ -310,7 +259,7 @@ const TRT_FREQ_DAYS = [{ value: "3", label: "Every 3-4 days (twice weekly)" }, {
 const PAYMENT_METHODS = [{ value: "card", label: "Card" }, { value: "cash", label: "Cash" }, { value: "check", label: "Check" }, { value: "ach", label: "Bank transfer (ACH)" },
   { value: "insurance_eft", label: "Insurance payment (EFT)" }, { value: "insurance_check", label: "Insurance payment (check)" }, { value: "insurance", label: "Insurance (other)" },
   { value: "adjustment", label: "Adjustment (no money received)" }];
-const ADJUSTMENT_TYPES = ["Contractual adjustment", "Write-off", "Small-balance write-off", "Courtesy / hardship discount", "Bad debt", "Refund to client",
+const ADJUSTMENT_TYPES = ["Contractual adjustment", "Write-off", "Small-balance write-off", "Courtesy / hardship discount", "Bad debt", "Refund to patient",
   "Refund to payer", "Correction"];
 const CARC_REASONS = [{ value: "CO-4", label: "CO-4 · Procedure code inconsistent with modifier" }, { value: "CO-11", label: "CO-11 · Diagnosis inconsistent with procedure" },
   { value: "CO-16", label: "CO-16 · Missing or invalid claim information" }, { value: "CO-18", label: "CO-18 · Duplicate claim" },
@@ -324,7 +273,7 @@ const CARC_REASONS = [{ value: "CO-4", label: "CO-4 · Procedure code inconsiste
   { value: "OTHER", label: "Other (see note)" }];
 
 // Records, portal, website, pictures
-const RELEASED_TO = ["The client", "Personal representative / guardian", "Someone the client named (designee)", "Attorney", "Other"];
+const RELEASED_TO = ["The patient", "Personal representative / guardian", "Someone the patient named (designee)", "Attorney", "Other"];
 const MAIN_CONCERNS = ["Anxiety or stress", "Depression or low mood", "Trauma / PTSD", "Relationship or family", "Substance use", "ADHD / focus",
   "Grief or loss", "Medication management", "Child or teen concerns", "Something else"];
 const APPT_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -335,11 +284,10 @@ const STAFF_MESSAGE_TEMPLATES = ["Appointment reminder", "Forms to complete", "F
 module.exports = {
   ALLERGY_TYPES, ALLERGY_REACTIONS, CONTACT_RELATIONSHIPS, SUBSCRIBER_RELATIONSHIPS, PRONOUNS, GENDER_IDENTITIES,
   RX_DISCONTINUE_REASONS, RX_VOID_REASONS, DAYS_SUPPLY, SIG_ACTIONS, SIG_UNITS, SIG_ROUTES, SIG_FREQUENCIES,
-  OBJECTIVE_UNITS, MEASURE_METHODS, MEASURE_FREQUENCIES, RESPONSIBLE_PEOPLE, REVIEW_DAYS, PROGRAM_LEVELS, SIGNATURE_DECLINED, REVIEW_PARTICIPANTS,
-  DISCHARGE_STATUS, CALOCUS_LEVELS, ROI_PURPOSES, COPY_GIVEN, LANGUAGES, TRT_SIDE_EFFECTS, TRT_STOP_REASONS, TRT_ANCILLARY, TRT_VOID_REASONS, TRT_FREQ_DAYS,
+  DISCHARGE_STATUS, LANGUAGES, TRT_SIDE_EFFECTS, TRT_STOP_REASONS, TRT_ANCILLARY, TRT_VOID_REASONS, TRT_FREQ_DAYS,
   PAYMENT_METHODS, ADJUSTMENT_TYPES, CARC_REASONS, RELEASED_TO, MAIN_CONCERNS, APPT_DAYS, APPT_TIMES, VISIT_PREFS, STAFF_MESSAGE_TEMPLATES,
   OTHER, choice, readChoice, inList, labelFor, flat,
-  STATES, STATE_CODES, stateChoice, PAYERS, MED_ROUTES, MED_FREQUENCIES, DOSAGE_FORMS, CREDENTIALS, POS, MODIFIERS, BH_CODES,
-  MSE_OPTIONS, CONTACT_WHO, CONTACT_HOW, DISCHARGE_REASONS, PLAN_FREQUENCIES, SESSION_LENGTHS, DURATIONS,
+  STATES, STATE_CODES, stateChoice, PAYERS, MED_ROUTES, MED_FREQUENCIES, DOSAGE_FORMS, CREDENTIALS, POS, MODIFIERS, TRT_CODES,
+  MSE_OPTIONS, CONTACT_WHO, CONTACT_HOW, DISCHARGE_REASONS,
   CANCEL_REASONS, DISCLOSURE_PURPOSES, PORTAL_TOPICS, TRT_PRODUCTS, TRT_WASTE_REASONS, TRT_ADJUST_REASONS,
 };

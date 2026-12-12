@@ -4,6 +4,8 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { start } = require("./helpers");
 const { addDays, today } = require("../src/views");
+const { ICD10_COMMON } = require("../src/routes/patients");
+const billing = require("../src/routes/billing");
 
 let t, pid;
 const dos = () => addDays(today(), -3);
@@ -14,18 +16,19 @@ const selectHtml = (text, name) => {
   return m ? m[0] : "";
 };
 const charge = (body) => ({
-  date_of_service: dos(), cpt_code: "90834", units: "1", rendering_provider_id: t.ctx.users.nurse, bill_to: "patient", ...body,
+  date_of_service: dos(), cpt_code: "99213", units: "1", rendering_provider_id: t.ctx.users.provider, bill_to: "patient", ...body,
 });
 
 before(async () => {
   t = await start();
   pid = t.ctx.patients[t.ctx.patients.length - 1];
-  t.db.prepare("UPDATE patients SET ahcccs_id = NULL WHERE id = ?").run(pid);
+  t.db.prepare("DELETE FROM fee_schedule").run();
+  billing.ensureDefaultFees(t.db);
   t.db.prepare("DELETE FROM payments WHERE patient_id = ?").run(pid);
   t.db.prepare("DELETE FROM charges WHERE patient_id = ?").run(pid);
   t.db.prepare("DELETE FROM diagnoses WHERE patient_id = ?").run(pid);
-  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, is_primary) VALUES (?, 'F33.1', 'Major depressive disorder, recurrent, moderate', 1)").run(pid);
-  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, is_primary) VALUES (?, 'F41.1', 'Generalized anxiety disorder', 0)").run(pid);
+  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, is_primary) VALUES (?, 'E29.1', 'Testicular hypofunction', 1)").run(pid);
+  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, is_primary) VALUES (?, 'R53.83', 'Other fatigue', 0)").run(pid);
 });
 after(async () => { await t.stop(); });
 
@@ -82,7 +85,7 @@ test("an adjustment requires an adjustment type, which is saved and shown", asyn
 
 test("marking a charge denied requires a CARC reason, which is saved and shown", async () => {
   const c = await t.login("billing");
-  let r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_other: "F41.1" }));
+  let r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_other: "R53.83" }));
   assert.equal(r.status, 302);
   const ch = lastCharge(pid);
   r = await c.post(`/ehr/charges/${ch.id}/status`, { status: "billed" });
@@ -116,25 +119,27 @@ test("marking a charge denied requires a CARC reason, which is saved and shown",
 
 test("charge form offers active diagnoses, a common ICD-10 menu and other codes, combined into one list", async () => {
   const c = await t.login("billing");
+  // A common code that isn't on this patient's problem list.
+  const common = ICD10_COMMON.map(([code]) => code).find((code) => !["E29.1", "R53.83", "Z79.890"].includes(code));
   const form = await c.get(`/ehr/patients/${pid}/charges/new`);
   assert.equal(form.status, 200);
-  assert.match(form.text, /name="dx" value="F33.1"/);
-  assert.match(selectHtml(form.text, "dx_common"), /<option value="F43.10"|<option value="F32.1"/);
+  assert.match(form.text, /name="dx" value="E29.1"/);
+  assert.match(selectHtml(form.text, "dx_common"), new RegExp(`<option value="${common}"`));
   assert.match(form.text, /Other codes/);
 
-  let r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx: ["F41.1", "F33.1"], dx_common: "F32.1", dx_other: "Z63.0, F41.1" }));
+  let r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx: ["R53.83", "E29.1"], dx_common: common, dx_other: "Z79.890, R53.83" }));
   assert.equal(r.status, 302);
-  assert.equal(lastCharge(pid).diagnosis_codes, "F33.1,F41.1,F32.1,Z63.0");
+  assert.equal(lastCharge(pid).diagnosis_codes, `E29.1,R53.83,${common},Z79.890`);
 
-  r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_common: "F32.1" }));
+  r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_common: common }));
   assert.equal(r.status, 302);
-  assert.equal(lastCharge(pid).diagnosis_codes, "F32.1");
+  assert.equal(lastCharge(pid).diagnosis_codes, common);
 
   const n = t.db.prepare("SELECT COUNT(*) n FROM charges WHERE patient_id = ?").get(pid).n;
-  r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_common: "F32.1", dx_other: "bogus" }));
+  r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_common: common, dx_other: "bogus" }));
   assert.equal(r.status, 400);
   assert.match(r.text, /Not a valid ICD-10 code: BOGUS/);
-  assert.match(selectHtml(r.text, "dx_common"), /<option value="F32.1" selected>/);
+  assert.match(selectHtml(r.text, "dx_common"), new RegExp(`<option value="${common.replace(".", "\\.")}" selected>`));
   r = await c.post(`/ehr/patients/${pid}/charges`, charge({ dx_common: "nope" }));
   assert.equal(r.status, 400);
   assert.equal(t.db.prepare("SELECT COUNT(*) n FROM charges WHERE patient_id = ?").get(pid).n, n);
