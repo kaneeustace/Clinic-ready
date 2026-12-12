@@ -16,7 +16,7 @@ ChartReady is provided by [Your Company LLC], which acts as your **business asso
 | Is two-factor sign-in available? | Yes. Authenticator-app codes with recovery codes. It is required for all staff on hosted clinics by default. |
 | Is there an audit log? | Yes. Views and changes of patient information, sign-ins and exports are logged. The log is tamper-evident. |
 | Is data encrypted? | In transit, yes (HTTPS only). Backups are encrypted by the application. At rest, see "Encryption" below for exactly what is covered. |
-| Can we get our data out? | Yes, per-client record exports at any time, and a full copy of your data on termination. |
+| Can we get our data out? | Yes, per-patient record exports at any time, and a full copy of your data on termination. |
 | SOC 2 report? | No. Not available. |
 | Third-party penetration test? | Not yet. Planned. |
 | ONC certification? | No. |
@@ -30,7 +30,7 @@ Every party that stores or processes your patient information must be under a BA
 - **You and [Your Company LLC]:** we sign a Business Associate Agreement with your clinic.
 - **[Your Company LLC] and the hosting provider:** your clinic runs only in a **HIPAA-enabled hosting workspace** covered by a signed BAA with the host. Demo and test systems run separately and never hold real patient information.
 - **AI features (insurance compliance check and note scanner):** these send note text to Anthropic, the AI provider. They stay **off** for real patient data until a BAA with Anthropic covering this use is in place. Names, date of birth and record numbers are not sent as separate fields, but anything a clinician typed into the note text is included.
-- **Text messages (Twilio):** check-in texts contain only the clinic name and a link. Texting is turned on for real clients only after a BAA with the texting provider is signed.
+- **Text messages (Twilio):** check-in texts contain only the clinic name and a link. Texting is turned on for real patients only after a BAA with the texting provider is signed.
 - **Email:** emails ChartReady sends (end-of-day note reminders, check-in links) contain **no patient information** by design: counts and a sign-in link, or the clinic name and a check-in link.
 - **Other systems you use** (your billing service, clearinghouse, telehealth platform, fax) are your vendors. You need your own BAAs with them.
 
@@ -42,14 +42,14 @@ Every party that stores or processes your patient information must be under a BA
 | Role | Can |
 |---|---|
 | Admin | Everything, plus users, audit log, security alerts, backups, clinic settings and fee schedule |
-| Clinician | Charts, notes, treatment plans, measures, scheduling; view billing |
+| Clinician | Charts, TRT regimens, doses, labs, controlled-substance stock, notes, scheduling; view billing |
 | Front desk | Patient demographics (not clinical notes), scheduling, intake requests; view billing |
 | Billing | Patient demographics (not clinical notes), charges, payments, superbills |
 
 - Attempts to open a page outside a role are refused and logged.
-- **Psychotherapy notes** are visible only to the clinician who wrote them. Administrators can't see them either.
+- **Controlled-substance ledger:** stock entries can't be edited or deleted; waste needs a second staff member as witness; voids keep the original entry and a reason.
 - Deactivating a user or resetting their password signs them out everywhere immediately.
-- **Known limitation:** every clinician can open every client's chart. There are no care-team restrictions yet. Audit log review and per-client access reports are the compensating controls.
+- **Known limitation:** every clinician can open every patient's chart. There are no care-team restrictions yet. Audit log review and per-patient access reports are the compensating controls.
 
 ## Passwords and two-factor sign-in
 
@@ -70,7 +70,7 @@ Every party that stores or processes your patient information must be under a BA
 
 - Logged: views and changes of patient information, sign-ins and sign-outs, failed sign-ins, refused access attempts, note signing and failed signing, addenda, deletions, exports, password resets and account changes. Each entry has the time, user, action, record and IP address.
 - **Tamper-evident:** each entry is linked to the previous one by a hash chain, so changing or deleting an old entry breaks the chain. Administrators can verify the chain from the Security page, and a broken chain raises an alert.
-- Administrators can filter the log, export it to CSV (the export itself is logged), and print a per-client access report.
+- Administrators can filter the log, export it to CSV (the export itself is logged), and print a per-patient access report.
 - **Security alerts** for repeated failed logins, unusually large access, after-hours access, a broken audit chain and failed backups, with an acknowledge-and-resolve workflow.
 
 ## Encryption
@@ -95,15 +95,13 @@ We describe exactly what is in place:
 
 - Signing a note requires re-entering the password. Signed notes can't be changed; corrections are dated addenda.
 - Only the author can edit or delete a draft.
-- Signed treatment plans are locked; revisions create a new version.
 
 ## Your data: access, export and ownership
 
 - **You own your clinic's data.** [Your Company LLC] uses it only to provide the service, as set out in the BAA and Terms of Service.
-- **Right of access:** staff can generate a copy of a client's designated record set (printable or as a data file). Psychotherapy notes are left out. Each export is logged.
-- **Accounting of disclosures:** releases can be logged and an accounting printed for a client.
+- **Right of access:** staff can generate a copy of a patient's designated record set (printable or as a data file). Drafts are left out. Each export is logged.
+- **Accounting of disclosures:** releases can be logged and an accounting printed for a patient.
 - **On termination:** we provide a complete copy of your data in [format: TBD] within [N] days of your request, then delete or return remaining copies as the BAA requires.
-- **42 CFR Part 2:** release of information notes can be flagged as containing substance use disorder records, and the Part 2 redisclosure notice is shown. Whether and how Part 2 applies to your program is a question for your counsel.
 
 ## Incident response
 
@@ -137,6 +135,6 @@ We'd rather you hear these from us.
 - Reviewing the audit log and security alerts on a regular schedule.
 - Securing the devices your staff use (screen locks, device encryption).
 - BAAs with your other vendors (billing, telehealth, fax, email).
-- Your notice of privacy practices, consent forms and Part 2 handling.
+- Your notice of privacy practices, consent forms (including testosterone therapy consent) and controlled-substance policies.
 
 Questions: [security contact email].

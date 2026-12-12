@@ -123,18 +123,10 @@ Covered Entity is responsible for: its own HIPAA compliance; managing its users'
 
 ---
 
-## 8. 42 CFR Part 2 (substance use disorder records): questions for counsel
+## 8. Other questions for counsel
 
-Many Arizona outpatient and IOP clinics provide substance use disorder (SUD) treatment. If Covered Entity is a federally assisted "Part 2 program," its SUD records are also governed by 42 CFR Part 2, which was substantially revised by the 2024 final rule aligning parts of Part 2 with HIPAA.
-
-*Counsel should advise on:*
-- Whether Covered Entity is a Part 2 program, and whether Business Associate is a "qualified service organization" (QSO) that also needs a **qualified service organization agreement (QSOA)**, or whether QSOA terms should be added to this Agreement.
-- Business Associate's acknowledgment that, in receiving, storing, processing or otherwise dealing with Part 2 records, it is fully bound by Part 2, and will resist in judicial proceedings any efforts to obtain access to Part 2 records except as permitted by Part 2.
-- Redisclosure restrictions, the required notice accompanying disclosures (the Service displays a Part 2 redisclosure notice on flagged releases), and breach notification for Part 2 records under the current rule.
-- Compliance dates and any transition provisions under the current version of Part 2.
-- Arizona-specific confidentiality rules for behavioral health records and minors.
-
----
+- Whether any Covered Entity provides substance use disorder treatment that would make it a federally assisted "Part 2 program" (uncommon for TRT clinics). If so, add qualified service organization agreement (QSOA) terms.
+- Arizona-specific confidentiality rules for medical records, and record-retention periods for controlled-substance records kept in the Service.
 
 ## Signatures
 

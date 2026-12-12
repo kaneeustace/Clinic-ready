@@ -12,8 +12,7 @@ never see another's data, and every copy updates automatically when you push new
    signed BAA with Render). Create that workspace and launch customer clinics there.
 3. **Vendors.** If clinics use AI note review, you need a BAA with Anthropic. End-of-day emails contain no
    patient information, so any email service works.
-4. **Licenses.** Get an AMA license for distributing CPT codes, check ASAM Criteria licensing for the ASAM
-   assessment, and confirm commercial-use permission for screening tools (e.g. DAST-10).
+4. **Licenses.** Get an AMA license for distributing CPT codes.
 5. **Insurance.** Cyber liability and technology errors & omissions (E&O).
 
 ## Launch a clinic (about 15 minutes)
@@ -23,7 +22,7 @@ never see another's data, and every copy updates automatically when you push new
    - For your second clinic and beyond, first edit that file's `name` (e.g. `ehr-desertbloom`) and disk name,
      or create the service by hand with the same settings.
 2. Render asks for:
-   - `EHR_CLINIC_NAME`: the clinic's name, e.g. `Desert Bloom Behavioral Health`
+   - `EHR_CLINIC_NAME`: the clinic's name, e.g. `Desert Ridge Men's Health`
    - `EHR_ADMIN_EMAIL` / `EHR_ADMIN_PASSWORD`: the clinic owner's first login (they should change it)
    - `EHR_BACKUP_KEY`: generate with
      `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and keep a copy in your
@@ -43,12 +42,12 @@ On **your own** EHR service, add the environment variable `EHR_FLEET` listing ev
 ```json
 [
   {"name": "Desert Bloom", "url": "https://ehr-desertbloom.onrender.com", "token": "<that clinic's EHR_OPS_TOKEN>"},
-  {"name": "Sunrise Counseling", "url": "https://ehr-sunrise.onrender.com", "token": "<token>"}
+  {"name": "Summit Men's Health", "url": "https://ehr-summit.onrender.com", "token": "<token>"}
 ]
 ```
 
 Copy each clinic's `EHR_OPS_TOKEN` from its **Environment** page in Render. Then open
-**Administration → Customers**: every clinic is checked live (up or down, staff and client counts, notes signed in
+**Administration → Customers**: every clinic is checked live (up or down, staff and patient counts, notes signed in
 the last 30 days, last sign-in, whether data is saved to disk, backups, AI and email status, and code version).
 It shows counts only, never patient information.
 

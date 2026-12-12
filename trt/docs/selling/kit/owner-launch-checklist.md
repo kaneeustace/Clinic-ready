@@ -27,7 +27,7 @@ Why it matters: limits personal liability and gives customers a real entity to c
 
 - [ ] Engage a healthcare / technology attorney licensed in Arizona.
 - [ ] Finalize the **Terms of Service**, **Business Associate Agreement**, **Order Form** and **Privacy Policy** (starting drafts are in `agreements/`).
-- [ ] Ask specifically about 42 CFR Part 2 (substance use disorder records), limitation of liability, breach notification timing, and Arizona governing law.
+- [ ] Ask specifically about limitation of liability, breach notification timing, controlled-substance record-keeping features you advertise, and Arizona governing law.
 
 Why it matters: the drafts are a starting point only. A clinic's compliance person will read the BAA closely.
 
@@ -35,7 +35,7 @@ Why it matters: the drafts are a starting point only. A clinic's compliance pers
 
 - [ ] **Cyber liability** insurance (breach response, notification costs, regulatory defense).
 - [ ] **Technology errors and omissions (E&O)** insurance.
-- [ ] Ask the broker whether the policy covers a business associate handling behavioral health records.
+- [ ] Ask the broker whether the policy covers a business associate handling health records, including controlled-substance records.
 
 Why it matters: a single breach or software error could exceed a small company's resources. Some clinics will ask for a certificate of insurance.
 
@@ -54,7 +54,7 @@ Why it matters: real patient data on non-HIPAA hosting, or without a BAA, is a v
 ## F. Other vendor BAAs (Before PHI)
 
 - [ ] **Anthropic BAA** before the AI insurance compliance check or note scanner touches real patient data. Keep AI review off until then.
-- [ ] **Twilio BAA** before texting check-in links to real clients.
+- [ ] **Twilio BAA** before texting check-in links to real patients.
 - [ ] Email: ChartReady's emails contain no patient information by design, so a BAA isn't strictly required for them. Keep it that way; re-check if email content ever changes.
 - [ ] Keep a vendor list with BAA status and dates.
 
@@ -63,8 +63,7 @@ Why it matters: every subcontractor that touches PHI must be under a BAA, and yo
 ## G. Content licenses (Before selling)
 
 - [ ] **AMA CPT license** for distributing CPT codes and descriptors in the fee schedule and superbills.
-- [ ] **ASAM Criteria** licensing for ASAM-branded content in the ASAM assessment.
-- [ ] Confirm commercial-use permission for each screening instrument (for example **DAST-10**; also review AUDIT, C-SSRS, PCL-5, MDQ, ASRS, PHQ-9, GAD-7).
+- [ ] If you ever add validated questionnaires (for example ADAM or AMS for androgen deficiency), confirm commercial-use permission first. The built-in 0–10 symptom scores are ChartReady's own.
 
 Why it matters: these are copyrighted. Using them in a product you sell without permission invites a demand letter.
 
@@ -94,7 +93,7 @@ Why it matters: buyers will ask for evidence. The security overview says a pen t
 - [ ] Who covers when you're unavailable.
 - [ ] Put these in the Terms of Service and onboarding guide.
 
-Why it matters: clinics can't see clients without their EHR. Clear expectations avoid disputes.
+Why it matters: clinics can't see patients or give scheduled injections without their EHR. Clear expectations avoid disputes.
 
 ## K. Payments (Before selling)
 
@@ -107,7 +106,7 @@ Why it matters: clinics can't see clients without their EHR. Clear expectations 
 
 - [ ] Recruit the first 3 Arizona clinics for the design-partner offer: 60 days free in exchange for structured feedback and a testimonial. Put the terms in the Order Form.
 - [ ] Get written permission before using any clinic's name or testimonial.
-- [ ] Recruit referral partners such as behavioral health billing consultants. Plan: **20% recurring commission**. Put it in a written referral agreement (attorney review), and check that commissions are structured appropriately for healthcare referral rules.
+- [ ] Recruit referral partners such as men's health billing consultants and compounding or wholesale pharmacy reps. Plan: **20% recurring commission**. Put it in a written referral agreement (attorney review), and check that commissions are structured appropriately for healthcare referral rules.
 
 Why it matters: early references are what sell the next clinics.
 
@@ -123,7 +122,7 @@ Why it matters: early references are what sell the next clinics.
 | D. Cyber + E&O insurance | | |
 | E. HIPAA hosting + BAA | | |
 | F. Anthropic / Twilio BAAs | | |
-| G. CPT, ASAM, instrument licenses | | |
+| G. CPT and other code-set licenses | | |
 | H. Private repo | | |
 | I. Pen test, incident contacts | | |
 | J. Support plan | | |

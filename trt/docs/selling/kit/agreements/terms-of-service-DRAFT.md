@@ -17,12 +17,12 @@ These Terms of Service ("**Terms**"), the Order Form, and the Business Associate
 - **Service:** the ChartReady hosted electronic health record software and related support provided by Provider.
 - **Customer Data:** all information, including Protected Health Information, that Customer or its Authorized Users enter into or upload to the Service.
 - **Authorized User:** an employee or contractor of Customer whom Customer permits to use the Service under its account.
-- **Order Form:** the signed order describing the plan, number of clinicians, term and fees.
+- **Order Form:** the signed order describing the plan, number of staff, term and fees.
 - **Protected Health Information (PHI):** as defined in 45 CFR 160.103.
 
 ## 2. The subscription
 
-2.1 **Access.** During the subscription term, Provider grants Customer a non-exclusive, non-transferable right for its Authorized Users to use the Service for Customer's internal business purposes, within the limits on the Order Form (for example locations and clinicians).
+2.1 **Access.** During the subscription term, Provider grants Customer a non-exclusive, non-transferable right for its Authorized Users to use the Service for Customer's internal business purposes, within the limits on the Order Form (for example locations and staff).
 
 2.2 **Separate instance.** Provider hosts Customer's Service on a separate application instance and database not shared with other customers.
 
@@ -30,13 +30,13 @@ These Terms of Service ("**Terms**"), the Order Form, and the Business Associate
 
 2.4 **Updates.** Provider may update the Service from time to time. Provider will not materially reduce the core functionality of the Service during a paid term without [notice / Customer's consent]. *[Counsel: confirm.]*
 
-2.5 **Features not included.** Unless an Order Form states otherwise, the Service does not include electronic claims submission, clearinghouse connections, e-prescribing, or a patient portal beyond client check-in. The Service is not certified under the ONC Health IT Certification Program.
+2.5 **Features not included.** Unless an Order Form states otherwise, the Service does not include electronic claims submission, clearinghouse connections, e-prescribing, electronic prescribing of controlled substances (EPCS), lab interfaces, or card-on-file recurring billing. The Service is not certified under the ONC Health IT Certification Program.
 
 2.6 **AI-assisted features.** Certain optional features send note content to a third-party AI provider to generate advisory documentation findings. Provider will enable these features for PHI only after a business associate agreement with that provider is in place. Findings are advisory; Customer and its clinicians remain responsible for all clinical documentation, coding and billing decisions.
 
 ## 3. Fees and payment
 
-3.1 **Fees.** Customer pays the fees on the Order Form. Launch pricing: Solo $149/month; Clinic $399/month; Group $799/month, as described on the Order Form. An optional one-time onboarding and data-setup fee may apply: [TBD].
+3.1 **Fees.** Customer pays the fees on the Order Form. Pricing: Solo $149/month; Clinic $349/month; Multi-site from $699/month, as described on the Order Form. An optional one-time onboarding and data-setup fee may apply: [TBD].
 
 3.2 **Billing and payment.** Fees are billed [monthly in advance] by [invoice / card or ACH through a payment processor]. Payment is due within [N] days of invoice.
 
@@ -56,7 +56,7 @@ These Terms of Service ("**Terms**"), the Order Form, and the Business Associate
 
 4.3 **Aggregate operational data.** Provider may collect non-identifying operational metrics about the Service (for example counts of users, notes signed, uptime and version), which contain no PHI, to operate and improve the Service. *[Counsel: confirm scope; the Service's fleet status page reports counts only.]*
 
-4.4 **Export during the term.** Customer may export individual client records from the Service at any time using its built-in record export tools. On request, Provider will provide a full copy of Customer Data in [format] within [N] days.
+4.4 **Export during the term.** Customer may export individual patient records from the Service at any time using its built-in record export tools. On request, Provider will provide a full copy of Customer Data in [format] within [N] days.
 
 4.5 **Export and deletion on termination.** For [30] days after termination or expiration ("**Transition Period**"), Provider will, on Customer's written request, provide a complete copy of Customer Data in [format, e.g. the database file and/or a structured export]. After the Transition Period, Provider will delete or return Customer Data, including backups, within [N] days, consistent with the BAA, except where retention is required by law or return/destruction is infeasible (in which case the BAA's protections continue).
 
@@ -73,7 +73,7 @@ These Terms of Service ("**Terms**"), the Order Form, and the Business Associate
 ## 6. Acceptable use
 
 Customer and its Authorized Users will not:
-- use the Service in violation of law, including HIPAA, 42 CFR Part 2 and state privacy law;
+- use the Service in violation of law, including HIPAA, the Controlled Substances Act and DEA regulations, and state privacy and pharmacy law;
 - share accounts or credentials, or let anyone other than Authorized Users use the Service;
 - attempt to gain unauthorized access to the Service, other customers' data, or Provider systems;
 - probe, scan or test the Service's vulnerabilities without Provider's written permission;
@@ -109,7 +109,7 @@ Provider provides support by [email / phone] during [hours, time zone], with tar
 
 ## 10. Intellectual property
 
-The Service, including its software, design and documentation, is owned by Provider and its licensors. No rights are granted except as stated in these Terms. Customer's feedback may be used by Provider without obligation, but Provider will not identify Customer as its source without permission. Third-party content in the Service (for example code sets and assessment instruments) is subject to its owners' terms. *[Counsel: confirm Provider's chain of title to the software before signing customers; see owner launch checklist item A.]*
+The Service, including its software, design and documentation, is owned by Provider and its licensors. No rights are granted except as stated in these Terms. Customer's feedback may be used by Provider without obligation, but Provider will not identify Customer as its source without permission. Third-party content in the Service (for example code sets) is subject to its owners' terms. *[Counsel: confirm Provider's chain of title to the software before signing customers; see owner launch checklist item A.]*
 
 ## 11. Warranties and disclaimers
 

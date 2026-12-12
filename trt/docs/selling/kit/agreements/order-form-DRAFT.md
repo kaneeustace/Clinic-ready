@@ -19,19 +19,19 @@ This Order Form is entered into between [Your Company LLC] ("**Provider**") and 
 | Security / privacy contact (name, email) | [ ] |
 | Notices to be sent to | [ ] |
 
-## 2. Plan (launch pricing)
+## 2. Plan
 
 Check one:
 
 | | Plan | Monthly fee | Limits |
 |---|---|---|---|
-| [ ] | Solo | $149 | 1 location, up to 5 clinicians |
-| [ ] | Clinic | $399 | Up to 20 clinicians |
-| [ ] | Group | $799 | Multiple locations, custom payer rules, priority support |
+| [ ] | Solo | $149 | 1 prescriber, plus front desk and billing logins |
+| [ ] | Clinic | $349 | Up to 5 staff |
+| [ ] | Multi-site | from $699 | More staff and locations, priority support |
 
-- Number of clinicians at start: [ ]
+- Number of prescribers and staff at start: [ ]
 - Number of locations: [ ]
-- Additional clinicians or locations beyond plan limits: [TBD: move to the next plan / per-clinician fee].
+- Additional staff or locations beyond plan limits: [TBD: move to the next plan / per-user fee].
 
 ## 3. Fees
 

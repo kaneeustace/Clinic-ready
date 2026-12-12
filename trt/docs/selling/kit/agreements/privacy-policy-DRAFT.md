@@ -6,7 +6,7 @@
 
 **Last updated:** [date]
 
-[Your Company LLC] ("**we**," "**us**") provides ChartReady, a hosted electronic health record service for behavioral health clinics. This policy explains what information we collect through our website [website URL] and in running our business, how we use it, and how it differs from the patient information our clinic customers store in ChartReady.
+[Your Company LLC] ("**we**," "**us**") provides ChartReady, a hosted electronic health record service for testosterone replacement (TRT) and men's health clinics. This policy explains what information we collect through our website [website URL] and in running our business, how we use it, and how it differs from the patient information our clinic customers store in ChartReady.
 
 ---
 
@@ -14,7 +14,7 @@
 
 **Vendor information (covered by this policy).** Information about visitors to our website, prospective customers, and the staff of our customer clinics in their role as account users and business contacts. Examples: your name, work email, phone, clinic name, and messages you send us.
 
-**Customer patient information (not covered by this policy).** Clinics enter information about their clients into ChartReady, including protected health information (PHI). That information belongs to the clinic. We handle it only as the clinic's business associate under a **Business Associate Agreement (BAA)** and HIPAA, and only to provide the service. If you are a patient, the clinic's Notice of Privacy Practices explains how your information is used; please contact your clinic with questions or requests about your records.
+**Customer patient information (not covered by this policy).** Clinics enter information about their patients into ChartReady, including protected health information (PHI). That information belongs to the clinic. We handle it only as the clinic's business associate under a **Business Associate Agreement (BAA)** and HIPAA, and only to provide the service. If you are a patient, the clinic's Notice of Privacy Practices explains how your information is used; please contact your clinic with questions or requests about your records.
 
 ## 2. Information we collect
 
@@ -50,7 +50,7 @@ We do **not** sell personal information. We do **not** use customer patient info
 
 ## 5. Email and text messages sent by ChartReady
 
-Emails ChartReady sends on a clinic's behalf (such as end-of-day reminders to staff and check-in links to clients) are designed to contain no patient health information: counts and a sign-in link, or the clinic name and a check-in link. Text messages, when a clinic enables them, contain the clinic name and a link only.
+Emails ChartReady sends on a clinic's behalf (such as end-of-day reminders to staff and check-in links to patients) are designed to contain no patient health information: counts and a sign-in link, or the clinic name and a check-in link. Text messages, when a clinic enables them, contain the clinic name and a link only.
 
 ## 6. Security
 
@@ -68,7 +68,7 @@ We keep vendor information for as long as needed for the purposes above, includi
 
 ## 9. Children
 
-Our website is for businesses and is not directed to children under 13. We do not knowingly collect personal information from children through our website. (Clinics may store information about minor clients in ChartReady; that is customer patient information governed by the BAA.)
+Our website is for businesses and is not directed to children under 13. We do not knowingly collect personal information from children through our website. (Clinics may store information about minor patients in ChartReady; that is customer patient information governed by the BAA.)
 
 ## 10. Changes
 
