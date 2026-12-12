@@ -3,8 +3,8 @@
  * FHIR Bulk Data Access ($export), for backend services with system/ scopes.
  *
  *   GET    /fhir/$export                     everything (system level)
- *   GET    /fhir/Patient/$export             all clients' compartments
- *   GET    /fhir/Group/all/$export           the "all clients" group
+ *   GET    /fhir/Patient/$export             all patients' compartments
+ *   GET    /fhir/Group/all/$export           the "all patients" group
  *          (Prefer: respond-async required; _type and _since supported; output is application/fhir+ndjson)
  *   GET    /fhir/bulkstatus/:id              202 while running, then the manifest
  *   DELETE /fhir/bulkstatus/:id              cancel / delete

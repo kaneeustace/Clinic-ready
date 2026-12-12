@@ -1,13 +1,16 @@
 "use strict";
 /*
- * FHIR R4 resources built from ChartReady's tables, shaped to US Core 6.1 profiles where the data supports it.
+ * FHIR R4 resources built from ChartReady TRT's tables, shaped to US Core 6.1 profiles where the data supports it.
  * Pure data access: no HTTP here (see routes/fhir.js, fhir/auth.js, fhir/bulk.js).
  *
+ * What is served: patient demographics, problem list, allergies, prescriptions and the medication list, TRT labs
+ * (testosterone, estradiol, hematocrit, hemoglobin, PSA, LH, FSH) and vitals as Observations, insurance, appointments
+ * and visits, the care team, and signed notes as DocumentReference.
+ *
  * Privacy rules applied to every read, search and export:
- *  - Psychotherapy notes, drafts and release-of-information forms are never exposed.
- *  - Substance use disorder records (42 CFR Part 2) are withheld unless the client (API app) is allowed them:
- *    F10-F19 diagnoses, AUDIT/DAST-10, opioid/alcohol treatment medications, ASAM notes, SUD treatment plans, and
- *    notes about clients with an active SUD diagnosis.
+ *  - Only signed notes are shared; drafts never are.
+ *  - Substance use disorder records (42 CFR Part 2) are withheld unless the API app is registered to receive them:
+ *    F10-F19 diagnoses, opioid/alcohol treatment medications, and notes about patients with an active SUD diagnosis.
  */
 const { getClinic } = require("../clinic");
 const { TZ } = require("../views");
@@ -141,7 +144,7 @@ function organizationResource(c) {
 
 function groupResource(db) {
   const members = all(db, "SELECT id FROM patients ORDER BY id");
-  return { resourceType: "Group", id: "all", type: "person", actual: true, name: "All clients", quantity: members.length, member: members.map((m) => ({ entity: ref("Patient", m.id) })) };
+  return { resourceType: "Group", id: "all", type: "person", actual: true, name: "All patients", quantity: members.length, member: members.map((m) => ({ entity: ref("Patient", m.id) })) };
 }
 
 const APPT_STATUS = { scheduled: "booked", checked_in: "arrived", completed: "fulfilled", no_show: "noshow", cancelled: "cancelled", late_cancel: "cancelled" };
@@ -274,13 +277,17 @@ function coverageResource(c) {
   });
 }
 
-/* Clinical notes as DocumentReference (US Core clinical-note category). */
+/*
+ * Clinical notes as DocumentReference (US Core clinical-note category). LOINC document type by note type:
+ * trt_intake -> 34117-2 History and physical note; discharge (stop therapy) -> 18842-5 Discharge summary;
+ * every other note type (trt_visit, visit, injection, lab_review, contact) -> 11506-3 Progress note.
+ */
 const NOTE_LOINC = {
   trt_visit: ["11506-3", "Progress note"], visit: ["11506-3", "Progress note"], injection: ["11506-3", "Progress note"],
   lab_review: ["11506-3", "Progress note"], contact: ["11506-3", "Progress note"],
   trt_intake: ["34117-2", "History and physical note"], discharge: ["18842-5", "Discharge summary"],
 };
-const NEVER_SHARED_NOTES = [];
+const NEVER_SHARED_NOTES = []; // every signed TRT note type may be shared; drafts are filtered out in loadForPatient
 function noteText(db, n) {
   const { noteSections } = require("../routes/records");
   const { TYPES: NOTE_TYPES } = require("../routes/notes");

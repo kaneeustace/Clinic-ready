@@ -7,7 +7,7 @@
  *                                        RS384 or ES384, keys registered as a JWK Set).
  *   SMART apps (patient/ and user/ scopes, openid fhirUser, launch/patient):
  *                                        standalone launch, authorization code + PKCE (S256). A staff member signs in to
- *                                        ChartReady, picks the client if the app asked for one, and approves.
+ *                                        ChartReady, picks the patient if the app asked for one, and approves.
  *                                        Public apps use PKCE only; confidential apps also authenticate at the token endpoint.
  *
  *   GET  /ehr/smart/authorize      consent screen (staff session)       POST /ehr/smart/authorize   approve / deny
@@ -201,7 +201,7 @@ function tokenHandler(req, res) {
   if (!row.code_challenge || !verifier || b64url(crypto.createHash("sha256").update(verifier).digest()) !== row.code_challenge) return err(400, "invalid_grant", "PKCE code_verifier doesn't match.");
   const scopes = row.scopes.split(" ");
   if (row.portal_account_id) {
-    // A client connected the app from the patient portal: their own record only.
+    // A patient connected the app from the patient portal: their own record only.
     const acct = req.db.prepare("SELECT * FROM portal_accounts WHERE id = ? AND active = 1").get(row.portal_account_id);
     if (!acct || acct.patient_id !== row.patient_id) return err(400, "invalid_grant", "The portal account is no longer active.");
     const pscopes = scopes.filter((s) => s.startsWith("patient/") || ["openid", "fhirUser", "launch/patient"].includes(s));
@@ -294,12 +294,12 @@ function mountPublic(fhirRouter) {
 const router = express.Router();
 const SCOPE_TEXT = (s) => {
   if (s === "openid" || s === "fhirUser") return "Know who you are (your name and staff profile)";
-  if (s === "launch/patient") return "Work with the client you choose below";
+  if (s === "launch/patient") return "Work with the patient you choose below";
   if (s === "online_access") return "Stay connected while you're signed in";
   const p = parseScope(s);
   if (!p) return s;
   const what = p.type === "*" ? "all record types shared through the API" : p.type.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase() + " records";
-  return p.ctx === "patient" ? `Read ${what} for the chosen client` : `Read ${what} for any client you can see`;
+  return p.ctx === "patient" ? `Read ${what} for the chosen patient` : `Read ${what} for any patient you can see`;
 };
 
 /** Validate an authorization request. Returns { client, ... } or { fatal } (show page) or { redirectError } (send back to app). */
@@ -337,8 +337,8 @@ function consentPage(req, res, a, error = null) {
       <form method="post" action="/ehr/smart/authorize" class="stack">
         ${csrfField(req)}${hidden("client_id", a.client.client_id)}${hidden("redirect_uri", a.redirect)}${hidden("scope", a.scopes.join(" "))}${hidden("state", a.state)}
         ${hidden("code_challenge", a.challenge)}${hidden("code_challenge_method", "S256")}${hidden("response_type", "code")}${hidden("aud", baseUrl(req))}${a.nonce ? hidden("nonce", a.nonce) : ""}
-        ${needsPatient ? html`<label>Client <select name="patient_id" required><option value="">Choose a client…</option>${patients.map((p) => html`<option value="${p.id}">${patientName(p)} · MRN ${p.mrn}</option>`)}</select></label>` : ""}
-        <p class="small muted">Psychotherapy notes are never shared. Access lasts one hour and is recorded in the audit log.</p>
+        ${needsPatient ? html`<label>Patient <select name="patient_id" required><option value="">Choose a patient…</option>${patients.map((p) => html`<option value="${p.id}">${patientName(p)} · MRN ${p.mrn}</option>`)}</select></label>` : ""}
+        <p class="small muted">Only signed notes are shared; drafts never are. Access lasts one hour and is recorded in the audit log.</p>
         <div class="row"><button class="btn btn--primary" type="submit" name="decision" value="allow">Allow</button>
           <button class="btn" type="submit" name="decision" value="deny">Don't allow</button></div>
       </form>
@@ -369,7 +369,7 @@ router.post("/smart/authorize", (req, res) => {
   let patientId = null;
   if (a.scopes.includes("launch/patient")) {
     patientId = /^\d+$/.test(String(b.patient_id || "")) ? Number(b.patient_id) : null;
-    if (!patientId || !req.db.prepare("SELECT 1 FROM patients WHERE id = ?").get(patientId)) return consentPage(req, res, a, "Choose the client to share.");
+    if (!patientId || !req.db.prepare("SELECT 1 FROM patients WHERE id = ?").get(patientId)) return consentPage(req, res, a, "Choose the patient to share.");
   }
   const code = crypto.randomBytes(32).toString("base64url");
   req.db.prepare(`INSERT INTO fhir_auth_codes (code_hash, client_ref, user_id, patient_id, scopes, redirect_uri, code_challenge, nonce, expires_at)

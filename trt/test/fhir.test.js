@@ -79,13 +79,19 @@ test("Patient read and search; resources by patient; read-only", async () => {
   assert.equal(p.birthDate, row.dob);
   assert.equal(p.name[0].family, row.last_name);
   assert.equal(p.identifier[0].value, row.mrn);
-  if (row.ahcccs_id) assert.ok(p.identifier.some((i) => i.value === row.ahcccs_id));
+  assert.equal(p.identifier.length, 1, "the MRN is the only identifier");
 
   let s = (await get(`/fhir/Patient?family=${encodeURIComponent(row.last_name)}`, creds.token)).body;
   assert.equal(s.resourceType, "Bundle");
   assert.ok(s.entry.some((e) => e.resource.id === String(pid)));
   s = (await get(`/fhir/Patient?identifier=${encodeURIComponent(`urn:chartready:mrn|${row.mrn}`)}`, creds.token)).body;
   assert.equal(s.total, 1);
+  // A bare identifier (no system) searches the MRN too.
+  s = (await get(`/fhir/Patient?identifier=${encodeURIComponent(row.mrn)}`, creds.token)).body;
+  assert.equal(s.total, 1);
+  assert.equal(s.entry[0].resource.id, String(pid));
+  s = (await get(`/fhir/Patient?identifier=${encodeURIComponent(`urn:other|${row.mrn}`)}`, creds.token)).body;
+  assert.equal(s.total, 0);
   s = (await get("/fhir/Patient?_count=2", creds.token)).body;
   assert.equal(s.entry.length, 2);
   assert.ok(s.link.some((l) => l.relation === "next"));
@@ -113,10 +119,9 @@ test("Patient read and search; resources by patient; read-only", async () => {
   assert.ok(t.db.prepare("SELECT 1 FROM audit_log WHERE action = 'fhir_read' AND entity_type = 'fhir_Patient' AND patient_id = ?").get(pid));
 });
 
-test("Observations: screening totals and TRT labs/vitals with LOINC; $everything", async () => {
+test("Observations: TRT labs and vitals with LOINC, no screening scores; notes by LOINC type; $everything", async () => {
   t.db.prepare("INSERT INTO trt_labs (patient_id, drawn_on, total_t, hematocrit, psa) VALUES (?, ?, 650, 49.5, 1.1)").run(pid, today());
   t.db.prepare("INSERT INTO trt_visits (patient_id, visit_date, bp_sys, bp_dia, heart_rate, weight_lb) VALUES (?, ?, 124, 80, 70, 190)").run(pid, today());
-  t.db.prepare("INSERT INTO assessments (patient_id, instrument, responses, total_score, severity, administered_on) VALUES (?, 'PHQ9', '[1,1,1,1,1,1,1,1,0]', 8, 'mild', ?)").run(pid, today());
   const labs = (await get(`/fhir/Observation?patient=${pid}&category=laboratory`, creds.token)).body;
   const tt = labs.entry.map((e) => e.resource).find((o) => o.code.coding[0].code === "2986-8");
   assert.equal(tt.valueQuantity.value, 650);
@@ -126,13 +131,36 @@ test("Observations: screening totals and TRT labs/vitals with LOINC; $everything
   const vit = (await get(`/fhir/Observation?patient=${pid}&code=85354-9`, creds.token)).body;
   assert.equal(vit.total, 1);
   assert.equal(vit.entry[0].resource.component[0].valueQuantity.value, 124);
-  const survey = (await get(`/fhir/Observation?patient=${pid}&category=survey&code=44261-6`, creds.token)).body;
-  assert.ok(survey.entry.some((e) => e.resource.valueInteger === 8));
+  for (const [code, value] of [["4544-3", 49.5], ["2857-1", 1.1]]) {
+    const o = labs.entry.map((e) => e.resource).find((x) => x.code.coding[0].code === code);
+    assert.equal(o.valueQuantity.value, value, code);
+  }
+  const survey = (await get(`/fhir/Observation?patient=${pid}&category=survey`, creds.token)).body;
+  assert.equal(survey.total, 0, "no screening Observations");
   const all = (await get(`/fhir/Patient/${pid}/$everything`, creds.token)).body;
   const types = new Set(all.entry.map((e) => e.resource.resourceType));
   for (const x of ["Patient", "Condition", "Observation", "Organization"]) assert.ok(types.has(x), x);
-  const psychotherapy = t.db.prepare("SELECT id FROM notes WHERE type = 'psychotherapy'").all().map((n) => String(n.id));
-  assert.ok(!all.entry.some((e) => e.resource.resourceType === "DocumentReference" && psychotherapy.includes(e.resource.id)), "psychotherapy notes never shared");
+  for (const x of ["Goal", "CarePlan"]) assert.ok(!types.has(x), x);
+  for (const x of ["Goal", "CarePlan"]) assert.equal((await get(`/fhir/${x}?patient=${pid}`, creds.token)).status, 404, x);
+  const meta = (await get("/fhir/metadata")).body;
+  assert.equal(meta.software.name, "ChartReady TRT");
+  assert.ok(!meta.rest[0].resource.some((r) => ["Goal", "CarePlan"].includes(r.type)));
+
+  // Signed notes are shared with their LOINC type; drafts never are.
+  const note = (type, format, status) => Number(t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, format, content, status, service_date, signed_at, signed_by)
+    VALUES (?, ?, ?, ?, '{}', ?, date('now'), ${status === "signed" ? "datetime('now')" : "NULL"}, ${status === "signed" ? "?" : "NULL"})`)
+    .run(...[pid, t.ctx.users.provider, type, format, status, ...(status === "signed" ? [t.ctx.users.provider] : [])]).lastInsertRowid);
+  const intake = note("trt_intake", "intake", "signed");
+  const stop = note("discharge", "narrative", "signed");
+  const visit = note("trt_visit", "soap", "signed");
+  const draft = note("injection", "narrative", "draft");
+  const docs = (await get(`/fhir/DocumentReference?patient=${pid}`, creds.token)).body.entry.map((e) => e.resource);
+  const loinc = (id) => docs.find((d) => d.id === String(id)).type.coding[0].code;
+  assert.equal(loinc(intake), "34117-2");
+  assert.equal(loinc(stop), "18842-5");
+  assert.equal(loinc(visit), "11506-3");
+  assert.ok(!docs.some((d) => d.id === String(draft)), "drafts never shared");
+  assert.equal((await get(`/fhir/DocumentReference/${draft}`, creds.token)).status, 404);
 });
 
 test("scopes limit resource types; Part 2 data is withheld unless allowed", async () => {

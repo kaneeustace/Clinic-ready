@@ -9,7 +9,7 @@
  *   GET  /ehr/smart/authorize                        SMART consent screen (staff sign-in) (fhir/auth.js)
  *   GET  /fhir/:type/:id                             read
  *   GET  /fhir/:type?patient=...                     search (Bundle searchset, paged with _count / _offset)
- *   GET  /fhir/Patient/:id/$everything               one client's record
+ *   GET  /fhir/Patient/:id/$everything               one patient's record
  *   GET  /fhir/$export, /fhir/Patient/$export, /fhir/Group/all/$export     bulk export (fhir/bulk.js)
  *
  * Resources and privacy rules live in fhir/resources.js. Every request is audited with the API client and patient.
@@ -178,7 +178,8 @@ fhirRouter.get("/:type", (req, res) => {
     if (q.identifier) {
       const v = String(first(q.identifier));
       const [sys, val] = v.includes("|") ? v.split("|") : [null, v];
-      if (sys === R.SYS.ahcccs) { where.push("ahcccs_id = ?"); args.push(val); } else if (!sys || sys === R.SYS.mrn) { where.push("mrn = ?"); args.push(val); } else where.push("0");
+      // The MRN is the only patient identifier: a bare value (no system) or urn:chartready:mrn searches it.
+      if (!sys || sys === R.SYS.mrn) { where.push("mrn = ?"); args.push(val); } else where.push("0");
     }
     if (q.family) { where.push("last_name LIKE ? ESCAPE '\\'"); args.push(like(first(q.family))); }
     if (q.given) { where.push("(first_name LIKE ? ESCAPE '\\' OR preferred_name LIKE ? ESCAPE '\\')"); args.push(like(first(q.given)), like(first(q.given))); }
@@ -235,11 +236,11 @@ const BACKEND_PRESETS = [
   ["system/*.read", "Everything the API offers"],
   ["system/Patient.read system/Appointment.read system/Coverage.read system/Practitioner.read system/Organization.read", "Demographics, appointments and insurance"],
   ["system/Patient.read system/Observation.read", "Patients and results (labs, vitals)"],
-  ["system/Patient.read system/MedicationRequest.read system/MedicationStatement.read system/AllergyIntolerance.read", "Clients, medications and allergies"],
+  ["system/Patient.read system/MedicationRequest.read system/MedicationStatement.read system/AllergyIntolerance.read", "Patients, medications and allergies"],
 ];
 const SMART_PRESETS = [
-  ["launch/patient openid fhirUser patient/*.read patient/*.rs", "One client at a time (the staff member picks the client)"],
-  ["launch/patient openid fhirUser patient/*.read patient/*.rs user/*.read user/*.rs", "One client at a time, or any client the staff member can see"],
+  ["launch/patient openid fhirUser patient/*.read patient/*.rs", "One patient at a time (the staff member picks the patient)"],
+  ["launch/patient openid fhirUser patient/*.read patient/*.rs user/*.read user/*.rs", "One patient at a time, or any patient the staff member can see"],
 ];
 
 function validJwks(text) {
@@ -273,7 +274,7 @@ function apiPage(req, res, { created = null, error = null } = {}, status = 200) 
         <dt>Token endpoint</dt><dd><code>${base}/auth/token</code></dd>
         <dt>Bulk export</dt><dd><code>${base}/Group/all/$export</code></dd>
       </dl>
-      <p class="small muted">Only connect parties covered by a business associate agreement, or another HIPAA-permitted purpose. Psychotherapy notes are never shared. Every request is in the audit log.</p>
+      <p class="small muted">Only connect parties covered by a business associate agreement, or another HIPAA-permitted purpose. Only signed notes are shared; drafts never are. Every request is in the audit log.</p>
     </section>
     <div class="grid grid--2">
       <form class="card stack" method="post" action="/ehr/admin/api/clients">
@@ -282,7 +283,7 @@ function apiPage(req, res, { created = null, error = null } = {}, status = 200) 
         <label>Name<input type="text" name="name" maxlength="80" required placeholder="e.g. Example HIE"></label>
         <label>Access <select name="scopes">${opt(BACKEND_PRESETS)}</select></label>
         <label>Public key set (JWKS) <span class="hint">Optional. Paste their public keys (RS384 or ES384) to use signed sign-in instead of a secret.</span><textarea name="jwks" rows="3" placeholder='{"keys":[...]}'></textarea></label>
-        <label class="check"><input type="checkbox" name="include_part2" value="1"> Include substance use disorder records (42 CFR Part 2). Only with the client's written consent or another Part 2 exception.</label>
+        <label class="check"><input type="checkbox" name="include_part2" value="1"> Include substance use disorder records (42 CFR Part 2). Only with the patient's written consent or another Part 2 exception.</label>
         <div class="form-actions"><button class="btn btn--primary" type="submit">Register backend service</button></div>
       </form>
       <form class="card stack" method="post" action="/ehr/admin/api/clients">

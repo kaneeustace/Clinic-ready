@@ -56,7 +56,7 @@ test("SMART discovery documents and JWKS", async () => {
   assert.ok(m.rest[0].resource.find((r) => r.type === "DocumentReference").supportedProfile[0].endsWith("us-core-documentreference"));
 });
 
-test("SMART standalone launch: consent, patient context, PKCE, id_token; access limited to the chosen client", async () => {
+test("SMART standalone launch: consent, patient context, PKCE, id_token; access limited to the chosen patient", async () => {
   fhir.resetFhirRateLimit();
   const app = await register({ kind: "smart", name: "Outcomes app", redirect_uris: REDIRECT, public_client: "1", scopes: "launch/patient openid fhirUser patient/*.read patient/*.rs" });
   assert.equal(app.secret, null, "public apps get no secret");
@@ -80,10 +80,11 @@ test("SMART standalone launch: consent, patient context, PKCE, id_token; access 
   const fields = Object.fromEntries(authQuery(app.id, challenge));
   r = await c.post("/ehr/smart/authorize", { ...fields, scope: "launch/patient openid fhirUser patient/*.read", decision: "deny" });
   assert.match(r.location, /error=access_denied&state=st123/);
-  // Allow without choosing a client
+  // Allow without choosing a patient
   r = await c.post("/ehr/smart/authorize", { ...fields, decision: "allow" });
   assert.equal(r.status, 200);
-  assert.match(r.text, /Choose the client/);
+  assert.match(r.text, /Choose the patient/);
+  assert.match(r.text, /Only signed notes are shared; drafts never are/);
   r = await c.post("/ehr/smart/authorize", { ...fields, decision: "allow", patient_id: String(pid) });
   assert.equal(r.status, 302);
   const back = new URL(r.location);
@@ -185,7 +186,7 @@ test("Bulk export: kick-off, status, NDJSON files; needs Prefer and system scope
   assert.equal((await fhirGet(new URL(statusUrl).pathname, token)).status, 404);
 });
 
-test("US Core shapes: race/ethnicity, notes as DocumentReference (no psychotherapy), goals and care plans, search filters", async () => {
+test("US Core shapes: race/ethnicity, signed notes as DocumentReference (no drafts), no goals or care plans, search filters", async () => {
   fhir.resetFhirRateLimit();
   t.db.prepare("UPDATE patients SET race = '2106-3', ethnicity = '2135-2', language = 'es' WHERE id = ?").run(pid);
   const svc = await register({ kind: "backend", name: "US Core", scopes: "system/*.read" });
@@ -197,33 +198,27 @@ test("US Core shapes: race/ethnicity, notes as DocumentReference (no psychothera
   assert.ok(p.extension.find((e) => e.url.endsWith("us-core-ethnicity")));
   assert.equal(p.communication[0].language.coding[0].code, "es");
 
-  const notePid = t.db.prepare("SELECT patient_id FROM notes WHERE status = 'signed' AND type <> 'psychotherapy' LIMIT 1").get().patient_id;
-  t.db.prepare("INSERT INTO notes (patient_id, author_id, type, format, content, status, service_date, signed_at, signed_by) VALUES (?, ?, 'psychotherapy', 'narrative', '{\"narrative\":\"private\"}', 'signed', date('now'), datetime('now'), ?)")
-    .run(notePid, t.ctx.users.nurse, t.ctx.users.nurse);
+  const notePid = t.db.prepare("SELECT patient_id FROM notes WHERE status = 'signed' LIMIT 1").get().patient_id;
+  // A draft TRT visit note: never shared.
+  const draftId = Number(t.db.prepare("INSERT INTO notes (patient_id, author_id, type, format, content, status, service_date) VALUES (?, ?, 'trt_visit', 'soap', '{\"subjective\":\"private draft\"}', 'draft', date('now'))")
+    .run(notePid, t.ctx.users.provider).lastInsertRowid);
   const docs = (await fhirGet(`/fhir/DocumentReference?patient=${notePid}`, token)).body;
   assert.ok(docs.total > 0);
   const d = docs.entry[0].resource;
   assert.equal(d.category[0].coding[0].code, "clinical-note");
   assert.ok(Buffer.from(d.content[0].attachment.data, "base64").toString("utf8").length > 10);
-  const psy = t.db.prepare("SELECT id FROM notes WHERE type = 'psychotherapy'").all().map((n) => String(n.id));
-  assert.ok(!docs.entry.some((e) => psy.includes(e.resource.id)));
-  assert.equal((await fhirGet(`/fhir/DocumentReference/${psy[psy.length - 1]}`, token)).status, 404);
+  assert.ok(!docs.entry.some((e) => e.resource.id === String(draftId)));
+  assert.equal((await fhirGet(`/fhir/DocumentReference/${draftId}`, token)).status, 404);
   assert.equal((await fhirGet(`/fhir/DocumentReference?patient=${notePid}&category=clinical-note&type=http://loinc.org|99999-9`, token)).body.total, 0);
 
-  const planPid = (t.db.prepare("SELECT patient_id FROM treatment_plans WHERE status = 'active' AND COALESCE(plan_type, 'mental_health') = 'mental_health' LIMIT 1").get() || {}).patient_id;
-  if (planPid) {
-    const cp = (await fhirGet(`/fhir/CarePlan?patient=${planPid}&category=assess-plan`, token)).body;
-    assert.ok(cp.total > 0);
-    assert.match(cp.entry[0].resource.text.div, /^<div xmlns="http:\/\/www\.w3\.org\/1999\/xhtml">/);
-    const goals = (await fhirGet(`/fhir/Goal?patient=${planPid}`, token)).body;
-    assert.ok(goals.total > 0);
-    assert.equal((await fhirGet(`/fhir/Goal/${goals.entry[0].resource.id}`, token)).status, 200);
-  }
+  for (const type of ["CarePlan", "Goal"]) assert.equal((await fhirGet(`/fhir/${type}?patient=${pid}`, token)).status, 404, type);
   const conds = (await fhirGet(`/fhir/Condition?patient=${pid}&clinical-status=active&category=problem-list-item`, token)).body;
   assert.ok(conds.entry.every((e) => e.resource.clinicalStatus.coding[0].code === "active"));
   assert.equal((await fhirGet(`/fhir/Observation?patient=${pid}&date=foo`, token)).status, 400);
   assert.equal((await fhirGet(`/fhir/Observation?patient=${pid}&bogus=1`, token)).status, 400);
   const mr = (await fhirGet(`/fhir/MedicationRequest?patient=${pid}&intent=order,plan`, token)).body;
   assert.equal(mr.resourceType, "Bundle");
-  assert.equal((await fhirGet("/fhir/Group/all", token)).body.quantity, t.db.prepare("SELECT COUNT(*) AS n FROM patients").get().n);
+  const group = (await fhirGet("/fhir/Group/all", token)).body;
+  assert.equal(group.quantity, t.db.prepare("SELECT COUNT(*) AS n FROM patients").get().n);
+  assert.equal(group.name, "All patients");
 });
