@@ -33,13 +33,21 @@ test("automatic links: preferred contact decides email vs text, sent once, only 
   const r = await rem.runReminders(t.db, { cfg });
   assert.ok(r.sent >= 2, JSON.stringify(r));
   const e = emails.find((m) => m.to === "one@example.com");
-  assert.ok(e, "emailed the email-preferring client");
+  assert.ok(e, "emailed the email-preferring patient");
   assert.match(e.text, /https:\/\/ehr\.example\.org\/checkin\/s\//);
   const sm = texts.find((m) => m.to === "+16025550102");
-  assert.ok(sm, "texted the text-preferring client");
+  assert.ok(sm, "texted the text-preferring patient");
   assert.match(sm.body, /appointment/);
   assert.match(sm.body, /\/checkin\/s\//);
   assert.ok(!emails.some((m) => m.to === "three@example.com"), "5 hours away: not yet");
+  // No PHI: no name, provider, visit type or treatment words; no crisis-line boilerplate
+  const p2row = t.db.prepare("SELECT first_name, last_name FROM patients WHERE id = ?").get(p2);
+  const p1row = t.db.prepare("SELECT first_name, last_name FROM patients WHERE id = ?").get(p1);
+  for (const body of [sm.body, e.text, e.html, e.subject].map((x) => x.replace(/https?:\/\/[^\s"<]+/g, ""))) { // the random token could contain anything
+    for (const w of [p2row.first_name, p2row.last_name, p1row.first_name, p1row.last_name, "Taylor", "Nurse", "injection", "testosterone", "988"]) {
+      assert.ok(!body.toLowerCase().includes(w.toLowerCase()), `message must not contain ${w}`);
+    }
+  }
   // The texted link actually works
   const tok = sm.body.match(/\/checkin\/s\/([A-Za-z0-9_-]+)/)[1];
   assert.equal((await t.client().get(`/checkin/s/${tok}`)).status, 200);
@@ -63,13 +71,13 @@ test("staff can text a link through Twilio from the appointment", async () => {
   if (!a) return;
   const staff = await t.login("frontdesk");
   const r = await staff.post(`/ehr/appointments/${a}/checkin-link`, { send: "text" });
-  assert.match(r.text, /Texted to the client/);
+  assert.match(r.text, /Texted to the patient/);
   assert.ok(texts.some((m) => m.to === "+16025550199"));
   assert.equal(sms.toE164("(602) 555-0199"), "+16025550199");
   assert.equal(sms.toE164("12"), null);
 });
 
-test("kiosk: set up from the EHR (signs staff out), start screen, resets close the previous client's link", async () => {
+test("kiosk: set up from the EHR (signs staff out), start screen, resets close the previous patient's link", async () => {
   const staff = await t.login("frontdesk");
   const page = await staff.get("/ehr/kiosk");
   assert.match(page.text, /Make this device a kiosk/);
@@ -87,7 +95,7 @@ test("kiosk: set up from the EHR (signs staff out), start screen, resets close t
   assert.match(home, /data-kiosk="90"/);
   // Not a kiosk without the cookie
   assert.equal((await fetch(t.base + "/checkin/kiosk")).status, 403);
-  // A client finds their appointment at the kiosk
+  // A patient finds their appointment at the kiosk
   const pid = t.ctx.patients[7];
   t.db.prepare("UPDATE patients SET last_name = 'Kioskson', dob = '1988-08-08' WHERE id = ?").run(pid);
   const a = apptIn(pid, 15);
@@ -97,7 +105,7 @@ test("kiosk: set up from the EHR (signs staff out), start screen, resets close t
   const tok = found.headers.get("location").match(/\/checkin\/s\/([A-Za-z0-9_-]+)/)[1];
   const step = await (await k(`/checkin/s/${tok}`)).text();
   assert.match(step, /Start over/);
-  // Start over / idle reset ends that client's link on this device
+  // Start over / idle reset ends that patient's link on this device
   await k(`/checkin/kiosk?end=${tok}`);
   assert.equal((await k(`/checkin/s/${tok}`)).status, 404);
   // Turning the kiosk off stops it
@@ -107,9 +115,9 @@ test("kiosk: set up from the EHR (signs staff out), start screen, resets close t
   assert.equal((await k("/checkin/kiosk")).status, 403);
 });
 
-test("check-ins page shows how clients get their link", async () => {
+test("check-ins page shows how patients get their link", async () => {
   const staff = await t.login("frontdesk");
   const pg = await staff.get("/ehr/checkins");
-  assert.match(pg.text, /How clients get their check-in/);
+  assert.match(pg.text, /How patients get their check-in/);
   assert.match(pg.text, /Front-desk kiosk/);
 });

@@ -1,24 +1,25 @@
 "use strict";
 /*
- * Client self check-in on their own phone.
+ * Patient self check-in on their own phone (or the lobby kiosk).
  *
- * Client (no account; mounted at /checkin in app.js):
+ * Patient (no account; mounted at /checkin in app.js):
  *   GET  /checkin                       lobby: enter last name + date of birth to find today's appointment
  *   POST /checkin                       (rate-limited per IP) → personal check-in link
  *   GET  /checkin/s/:token              current step
- *   POST /checkin/s/:token/:step        contact → insurance → card-back → consent → done
+ *   POST /checkin/s/:token/:step        quick → contact → insurance → card-back → consent → symptoms → done
  *
  * Staff (/ehr):
- *   POST /appointments/:id/checkin-link            create a link for this appointment (copy / email)
+ *   POST /appointments/:id/checkin-link            create a link for this appointment (copy / email / text)
  *   GET  /checkins                                  today's check-ins with what needs review
- *   GET  /checkins/:id                              review one check-in
- *   POST /checkins/:id/apply-contact                copy the client's contact changes into the chart
+ *   GET  /checkins/:id                              review one check-in (symptom scores shown to clinical staff only)
+ *   POST /checkins/:id/apply-contact                copy the patient's contact changes into the chart
  *   POST /checkins/:id/reviewed                     mark reviewed
  *
  * Privacy: links are random 192-bit tokens (only a hash is stored) that expire the same day. Check-in pages show the
- * client's first name and appointment time, and contact details only masked. The client's changes are held for staff
- * review rather than written straight into the chart. Screenings are saved as assessments; a positive PHQ-9 item 9
- * shows crisis resources immediately and raises a safety flag for staff. Every step is audited.
+ * patient's first name and appointment time, and contact details only masked. The patient's changes are held for staff
+ * review rather than written straight into the chart. Patients in an active TRT program answer the symptom questions
+ * (trt.SYMPTOMS, 0-10); the answers are saved as a trt_visits row (source 'checkin') linked from checkins.trt_visit_id.
+ * Every step is audited, without the answers.
  */
 const crypto = require("node:crypto");
 const express = require("express");
@@ -35,11 +36,9 @@ const sms = require("../sms");
 const publicRouter = express.Router();
 const router = express.Router();
 const sha = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
-// Step 0: PHQ-9/GAD-7 removed. WP-D adds the "symptoms" step (trt_visits) before consent.
-const STEPS = ["quick", "contact", "insurance", "card-back", "consent", "done"];
-/** Returning clients who checked in within this many days get a one-tap check-in (EHR_CHECKIN_REPEAT_DAYS). */
+const STEPS = ["quick", "contact", "insurance", "card-back", "consent", "symptoms", "done"];
+/** Returning patients who checked in within this many days get a one-tap check-in (EHR_CHECKIN_REPEAT_DAYS). */
 const REPEAT_DAYS = () => Math.max(0, Math.min(365, Number(process.env.EHR_CHECKIN_REPEAT_DAYS || 30) || 30));
-const SCREEN_EVERY_DAYS = 14;
 const MAX_IMAGE = 5 * 1024 * 1024;
 
 /* ---------------- kiosk (front-desk iPad) ---------------- */
@@ -85,13 +84,13 @@ function byToken(req) {
     WHERE c.token_hash = ? AND c.token_expires_at > datetime('now')`).get(sha(t)) || null;
 }
 
-/** Screenings due. Step 0: none (WP-D adds the TRT symptom check). */
-// eslint-disable-next-line no-unused-vars
-function dueScreens(db, patientId) {
-  return {};
+/** The symptom questions are asked of patients in an active TRT program. */
+function wantsSymptoms(db, patientId) {
+  const prog = require("./trt").program(db, patientId);
+  return !!(prog && prog.status === "active");
 }
 
-/** Most recent completed check-in for this client (other appointments) within REPEAT_DAYS, and the latest consent. */
+/** Most recent completed check-in for this patient (other appointments) within REPEAT_DAYS, and the latest consent. */
 function recentCheckin(db, c) {
   const days = REPEAT_DAYS();
   if (!days) return { recent: null, consent: null };
@@ -111,6 +110,7 @@ function nextStep(db, c, from) {
     if ((s === "contact" || s === "insurance") && c.quick) { i++; continue; }
     if (s === "consent" && consent && !c.consent_at) { i++; continue; }
     if (s === "card-back" && !c.insurance_changed) { i++; continue; }
+    if (s === "symptoms" && (c.trt_visit_id || !wantsSymptoms(db, c.patient_id))) { i++; continue; }
     return s;
   }
   return "done";
@@ -119,7 +119,9 @@ function nextStep(db, c, from) {
 /** Phone-first page in the clinic's branding (no staff navigation). */
 function clientPage(req, res, { title, body, step = null, status = 200 }) {
   const c = getClinic(req.db);
-  const idx = step ? ["contact", "insurance", "consent"].indexOf(step === "card-back" ? "insurance" : step) : -1;
+  const shown = ["contact", "insurance", "consent", ...(step && req.checkin && wantsSymptoms(req.db, req.checkin.patient_id) ? ["symptoms"] : [])];
+  const idx = step ? shown.indexOf(step === "card-back" ? "insurance" : step) : -1;
+  const n = shown.length;
   res.status(status).set("Cache-Control", "no-store").send(page(req, {
     title,
     bare: true,
@@ -127,10 +129,10 @@ function clientPage(req, res, { title, body, step = null, status = 200 }) {
       <div class="ci${req.kiosk ? " ci--kiosk" : ""}" ${req.kiosk ? raw(`data-kiosk="${KIOSK_IDLE_SECONDS}" data-kiosk-home="/checkin/kiosk${req.params && req.params.token ? `?end=${encodeURIComponent(req.params.token)}` : ""}"`) : ""}>
         <header class="ci__head">${require("../views").brandMark(c)}<span>${c.name}</span>
           ${req.kiosk && req.params && req.params.token ? html`<a class="btn btn--sm btn--ghost ci__restart" href="/checkin/kiosk?end=${req.params.token}">Start over</a>` : ""}</header>
-        ${idx >= 0 ? html`<div class="ci__progress" aria-label="Step ${idx + 1} of 4"><i style="width:${((idx + 1) / 4) * 100}%"></i></div>
-          <p class="ci__step">Step ${idx + 1} of 4</p>` : ""}
+        ${idx >= 0 ? html`<div class="ci__progress" aria-label="Step ${idx + 1} of ${n}"><i style="width:${((idx + 1) / n) * 100}%"></i></div>
+          <p class="ci__step">Step ${idx + 1} of ${n}</p>` : ""}
         <main class="ci__card">${body}</main>
-        <p class="ci__crisis">In crisis? Call or text <a href="tel:988">988</a>. In an emergency, call 911.</p>
+        <p class="ci__crisis">In an emergency, call 911.</p>
       </div>`,
   }));
 }
@@ -147,7 +149,7 @@ function limited(ip, max = 8) {
   return a.n > max;
 }
 
-/* ================= Client pages ================= */
+/* ================= Patient pages ================= */
 const bigForm = express.urlencoded({ extended: false, limit: "12mb" });
 const smallForm = express.urlencoded({ extended: false, limit: "50kb" });
 publicRouter.use((req, res, next) => (req.method === "POST" && /\/(insurance|card-back)\/?$/.test(req.path) ? bigForm : smallForm)(req, res, next));
@@ -167,12 +169,12 @@ function lobbyForm(req, res, { error = null, values = {} } = {}, status = 200) {
 
 publicRouter.get("/", (req, res) => lobbyForm(req, res));
 
-/** Front-desk kiosk start screen. ?end=TOKEN closes the previous client's check-in on this device. */
+/** Front-desk kiosk start screen. ?end=TOKEN closes the previous patient's check-in on this device. */
 publicRouter.get("/kiosk", (req, res) => {
   if (!req.kiosk) {
     return clientPage(req, res, { title: "Kiosk not set up", status: 403, body: html`<h1>This device isn't a check-in kiosk yet</h1>
       <p>Staff: sign in to the EHR on this device, open <strong>Schedule → Check-ins → Set up a kiosk</strong>, and tap <strong>Make this device a kiosk</strong>.</p>
-      <p>Clients can still <a href="/checkin">check in here</a>.</p>` });
+      <p>Patients can still <a href="/checkin">check in here</a>.</p>` });
   }
   const end = String(req.query.end || "");
   if (/^[A-Za-z0-9_-]{20,64}$/.test(end)) {
@@ -199,33 +201,43 @@ publicRouter.post("/", (req, res) => {
   res.redirect(303, `/checkin/s/${token}`);
 });
 
-function stepPage(req, res, c, { error = null, crisis = false } = {}, status = 200) {
+/** The 0-10 symptom questions (trt.SYMPTOMS), one row of radio buttons each. */
+function symptomFields(values = {}) {
+  const { SYMPTOMS } = require("./trt");
+  return SYMPTOMS.map((q) => html`
+    <fieldset>
+      <legend>${q.label} <span class="muted small">(0 worst, 10 best)</span></legend>
+      <div class="ci__opts" style="grid-template-columns:repeat(6,minmax(0,1fr))">
+        ${Array.from({ length: 11 }, (_, n) => html`<label class="ci__opt"><input type="radio" name="${q.key}" value="${n}" ${String(values[q.key]) === String(n) ? raw("checked") : ""} required><span>${n}</span></label>`)}
+      </div>
+    </fieldset>`);
+}
+
+function stepPage(req, res, c, { error = null, values = {} } = {}, status = 200) {
+  req.checkin = c;
   const token = req.params.token;
   const base = `/checkin/s/${token}`;
   const first = c.preferred_name || c.first_name;
-  const when = html`<p class="ci__appt"><strong>${fmtTime(c.start_at)}</strong> with ${c.clinician_name}${c.appt_type === "group" ? " · Group" : ""}${c.modality === "telehealth" ? " · Telehealth" : ""}</p>`;
+  const when = html`<p class="ci__appt"><strong>${fmtTime(c.start_at)}</strong> with ${c.clinician_name}${c.modality === "telehealth" ? " · Telehealth" : ""}</p>`;
   const err = error ? html`<div class="alert alert--error" role="alert">${error}</div>` : "";
-  const crisisBox = crisis ? html`<div class="alert alert--error" role="alert"><strong>Thank you for telling us.</strong> Your care team has been notified and will check on you.
-    If you're thinking about hurting yourself right now, call or text <a href="tel:988"><strong>988</strong></a>, or call 911.</div>` : "";
   const s = c.completed_at ? "done" : c.step;
   if (s === "done") {
     return clientPage(req, res, { title: "Checked in", body: html`
       <div class="ci__done" aria-hidden="true">✓</div>
       <h1>You're checked in, ${first}.</h1>
       ${when}
-      ${crisisBox}
-      <p>${c.modality === "telehealth" ? "Your clinician will start your video visit shortly." : "Please have a seat. Your clinician will come get you."}</p>
+      <p>${c.modality === "telehealth" ? "Your provider will start your video visit shortly." : "Please have a seat. We'll come get you."}</p>
       ${req.kiosk ? html`<p class="hint" data-kiosk-done="10">This screen resets for the next person in a few seconds.</p>` : ""}` });
   }
   if (s === "quick") {
     const { recent } = recentCheckin(req.db, c);
-    const due = dueScreens(req.db, c.patient_id);
+    const asks = !c.trt_visit_id && wantsSymptoms(req.db, c.patient_id);
     return clientPage(req, res, { title: "Check in", status, body: html`
       <h1>Welcome back, ${first}</h1>${when}${err}
       <p>You checked in with us ${recent ? fmtDate(recent.completed_at.slice(0, 10)) : "recently"}, so we already have your contact information, insurance and consent.</p>
-      ${due.phq9 || due.gad7 ? html`<p class="hint">You'll answer a few quick questions about how you've been feeling.</p>` : ""}
+      ${asks ? html`<p class="hint">Next you'll rate a few symptoms from 0 to 10.</p>` : ""}
       <form method="post" action="${base}/quick" class="stack">
-        <button class="btn btn--primary ci__btn" type="submit" name="action" value="checkin">${due.phq9 || due.gad7 ? "Continue" : "Check in"}</button>
+        <button class="btn btn--primary ci__btn" type="submit" name="action" value="checkin">${asks ? "Continue" : "Check in"}</button>
         <button class="btn btn--ghost ci__btn" type="submit" name="action" value="update">My phone, address or insurance changed</button>
       </form>` });
   }
@@ -280,13 +292,24 @@ function stepPage(req, res, c, { error = null, crisis = false } = {}, status = 2
   }
   if (s === "consent") {
     const clinic = getClinic(req.db);
+    const more = !c.trt_visit_id && wantsSymptoms(req.db, c.patient_id);
     return clientPage(req, res, { title: "Consent", step: s, status, body: html`
-      <h1>Last step</h1>${crisisBox}${err}
+      <h1>${more ? "Consent" : "Last step"}</h1>${err}
       <form method="post" action="${base}/consent" class="stack">
         <label class="check"><input type="checkbox" name="agree" value="1" required> I have received ${clinic.name}'s Notice of Privacy Practices and consent to today's treatment.</label>
         <label>Type your full name to sign <input name="signature" maxlength="120" required autocomplete="name"></label>
-        <button class="btn btn--primary ci__btn" type="submit">Check in</button>
+        <button class="btn btn--primary ci__btn" type="submit">${more ? "Continue" : "Check in"}</button>
       </form>` });
+  }
+  if (s === "symptoms") {
+    return clientPage(req, res, { title: "How you've been feeling", step: s, status, body: html`
+      <h1>How have you been feeling?</h1>${err}
+      <p>Over the past two weeks, rate each from <strong>0</strong> (worst) to <strong>10</strong> (best). Your provider will go over these with you.</p>
+      <form method="post" action="${base}/symptoms" class="stack ci__q">
+        ${symptomFields(values)}
+        <button class="btn btn--primary ci__btn" type="submit">Check in</button>
+      </form>
+      <form method="post" action="${base}/symptoms"><input type="hidden" name="skip" value="1"><button class="btn btn--ghost ci__btn" type="submit">Skip these questions</button></form>` });
   }
   return clientPage(req, res, { title: "Check in", body: html`<p>Something went wrong. Please check in with the front desk.</p>` });
 }
@@ -303,8 +326,7 @@ publicRouter.get("/s/:token", (req, res) => {
       c.step = "quick"; c.quick = 1;
     }
   }
-  // After a positive safety item the redirect carries ?c=1 so the client sees crisis resources.
-  stepPage(req, res, c, { crisis: req.query.c === "1" && !!c.flagged });
+  stepPage(req, res, c);
 });
 
 publicRouter.post("/s/:token/:step", (req, res) => {
@@ -315,18 +337,19 @@ publicRouter.post("/s/:token/:step", (req, res) => {
   const b = req.body || {};
   const db = req.db;
   const advance = (extraSql = "", args = [], opts = {}) => {
+    db.prepare(`UPDATE checkins SET step = step${extraSql} WHERE id = ?`).run(...args, c.id);
     const fresh = db.prepare("SELECT * FROM checkins WHERE id = ?").get(c.id);
     const nxt = nextStep(db, { ...fresh, ...opts.override }, step);
-    db.prepare(`UPDATE checkins SET step = ?${extraSql} WHERE id = ?`).run(nxt, ...args, c.id);
-    if (nxt === "done") return complete(opts.crisis || fresh.flagged);
-    res.redirect(303, `/checkin/s/${req.params.token}${opts.crisis ? "?c=1" : ""}`);
+    db.prepare("UPDATE checkins SET step = ? WHERE id = ?").run(nxt, c.id);
+    if (nxt === "done") return complete();
+    res.redirect(303, `/checkin/s/${req.params.token}`);
   };
-  const complete = (crisis) => {
+  const complete = () => {
     db.prepare("UPDATE checkins SET step = 'done', completed_at = datetime('now') WHERE id = ?").run(c.id);
     db.prepare("UPDATE appointments SET status = 'checked_in' WHERE id = ? AND status = 'scheduled'").run(c.appointment_id);
     audit(sysReq(req), "checkin_completed", "appointment", c.appointment_id, c.patient_id, `${c.source}${c.quick ? " quick" : ""}${req.kiosk ? " kiosk" : ""}`);
     if (req.kiosk) db.prepare("UPDATE checkins SET token_expires_at = datetime('now','+2 minutes') WHERE id = ?").run(c.id);
-    res.redirect(303, `/checkin/s/${req.params.token}${crisis ? "?c=1" : ""}`);
+    res.redirect(303, `/checkin/s/${req.params.token}`);
   };
 
   if (step === "quick") {
@@ -355,11 +378,11 @@ publicRouter.post("/s/:token/:step", (req, res) => {
     if (b.changed !== "1") return advance(", insurance_changed = 0");
     const payer = O.readChoice(b, "payer", { list: O.PAYERS, other: true, max: 120 });
     if (!payer) return stepPage(req, res, c, { error: "Choose your insurance company, or pick Other and type its name." }, 400);
+    const relation = O.readChoice(b, "relation", { list: O.SUBSCRIBER_RELATIONSHIPS });
+    if (relation === undefined) return stepPage(req, res, c, { error: "Choose your relationship to the policyholder from the list." }, 400);
     const img = saveCard(req, c, "insurance_front", b.image_data);
     if (img && img.error) return stepPage(req, res, c, { error: img.error }, 400);
     audit(sysReq(req), "checkin_insurance", "appointment", c.appointment_id, c.patient_id, img ? "changed + card front" : "changed");
-    const relation = O.readChoice(b, "relation", { list: O.SUBSCRIBER_RELATIONSHIPS });
-    if (relation === undefined) return stepPage(req, res, c, { error: "Choose your relationship to the policyholder from the list." }, 400);
     return advance(", insurance_changed = 1, insurance_payer = ?, insurance_member_id = ?, insurance_relation = ?", [payer, String(b.member_id || "").trim().slice(0, 60) || null, relation], { override: { insurance_changed: 1 } });
   }
   if (step === "card-back") {
@@ -372,8 +395,26 @@ publicRouter.post("/s/:token/:step", (req, res) => {
   if (step === "consent") {
     const sig = String(b.signature || "").trim().slice(0, 120);
     if (b.agree !== "1" || sig.length < 3) return stepPage(req, res, c, { error: "Check the box and type your full name to sign." }, 400);
-    db.prepare("UPDATE checkins SET consent_name = ?, consent_at = datetime('now') WHERE id = ?").run(sig, c.id);
-    return complete(c.flagged);
+    return advance(", consent_name = ?, consent_at = datetime('now')", [sig]);
+  }
+  if (step === "symptoms") {
+    if (b.skip === "1") {
+      audit(sysReq(req), "checkin_symptoms_skipped", "appointment", c.appointment_id, c.patient_id);
+      return complete();
+    }
+    const { SYMPTOMS } = require("./trt");
+    const vals = {};
+    for (const q of SYMPTOMS) {
+      const v = String(b[q.key] ?? "").trim();
+      if (!/^(10|[0-9])$/.test(v)) return stepPage(req, res, c, { error: "Choose a number from 0 to 10 for each question, or skip these questions.", values: b }, 400);
+      vals[q.key] = Number(v);
+    }
+    const keys = SYMPTOMS.map((q) => q.key);
+    const visitId = Number(db.prepare(`INSERT INTO trt_visits (patient_id, visit_date, ${keys.join(", ")}, source, entered_by)
+      VALUES (?, ?, ${keys.map(() => "?").join(", ")}, 'checkin', NULL)`).run(c.patient_id, today(), ...keys.map((k) => vals[k])).lastInsertRowid);
+    db.prepare("UPDATE checkins SET trt_visit_id = ? WHERE id = ?").run(visitId, c.id);
+    audit(sysReq(req), "create", "trt_visit", visitId, c.patient_id, "symptom scores (patient check-in)");
+    return complete();
   }
   res.redirect(303, `/checkin/s/${req.params.token}`);
 });
@@ -390,8 +431,8 @@ function saveCard(req, c, category, dataUrl) {
   const n = req.db.prepare("SELECT COUNT(*) AS n FROM patient_images WHERE patient_id = ? AND created_at >= datetime('now','-1 day') AND uploaded_by IS NULL").get(c.patient_id).n;
   if (n >= 4) return { error: "Too many photos today. Please give your card to the front desk." };
   const id = Number(req.db.prepare(`INSERT INTO patient_images (patient_id, category, caption, mime, data, bytes, is_profile, uploaded_by)
-    VALUES (?, ?, 'Uploaded by client at check-in', ?, ?, ?, 0, NULL)`).run(c.patient_id, category, mime, buf, buf.length).lastInsertRowid);
-  audit(sysReq(req), "create", "patient_image", id, c.patient_id, `${category} (client check-in)`);
+    VALUES (?, ?, 'Uploaded by patient at check-in', ?, ?, ?, 0, NULL)`).run(c.patient_id, category, mime, buf, buf.length).lastInsertRowid);
+  audit(sysReq(req), "create", "patient_image", id, c.patient_id, `${category} (patient check-in)`);
   return { id };
 }
 
@@ -411,7 +452,7 @@ router.post("/appointments/:id/checkin-link", requirePerm("schedule:write"), asy
   if ((req.body || {}).send === "text") {
     const sc = sms.smsConfig();
     const ph = req.db.prepare("SELECT phone FROM patients WHERE id = ?").get(a.patient_id).phone;
-    if (!ph || !sms.toE164(ph)) emailed = "This client has no mobile number on file.";
+    if (!ph || !sms.toE164(ph)) emailed = "This patient has no mobile number on file.";
     else if (!sc.enabled) emailed = "Texting isn't set up yet (see Check-ins → Automatic links).";
     else {
       try {
@@ -424,14 +465,14 @@ router.post("/appointments/:id/checkin-link", requirePerm("schedule:write"), asy
   }
   if ((req.body || {}).send === "email") {
     const mc = mailer.mailConfig();
-    if (!a.email) emailed = "This client has no email address on file.";
+    if (!a.email) emailed = "This patient has no email address on file.";
     else if (!mc.enabled) emailed = "Email isn't set up yet (Administration → End-of-day note emails).";
     else {
       const clinic = getClinic(req.db).name;
       try {
         await mailer.sendMail({ to: a.email, subject: `Check in for your appointment · ${clinic}`,
-          text: `Hello,\n\nYou can check in for today's appointment with ${clinic} from your phone:\n${url}\n\nThe link works today only.\n\nIn crisis? Call or text 988.`,
-          html: `<p>Hello,</p><p>You can check in for today's appointment with ${clinic.replace(/[<>&]/g, "")} from your phone.</p><p><a href="${url}" style="display:inline-block;background:#315de7;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600">Check in now</a></p><p style="color:#5d6b7e;font-size:13px">The link works today only. In crisis? Call or text 988.</p>` }, mc);
+          text: `Hello,\n\nYou can check in for today's appointment with ${clinic} from your phone:\n${url}\n\nThe link works today only.`,
+          html: `<p>Hello,</p><p>You can check in for today's appointment with ${clinic.replace(/[<>&]/g, "")} from your phone.</p><p><a href="${url}" style="display:inline-block;background:#315de7;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600">Check in now</a></p><p style="color:#5d6b7e;font-size:13px">The link works today only.</p>` }, mc);
         emailed = "sent";
         req.db.prepare("UPDATE checkins SET link_sent_at = datetime('now'), link_sent_via = 'email' WHERE appointment_id = ?").run(a.id);
         audit(req, "checkin_link_emailed", "appointment", a.id, a.patient_id);
@@ -442,19 +483,19 @@ router.post("/appointments/:id/checkin-link", requirePerm("schedule:write"), asy
     <div class="page-head"><h1>Check-in link</h1><a class="btn btn--sm" href="/ehr/appointments/${a.id}">Back to appointment</a></div>
     <section class="card stack">
       <p>Send this link to <strong>${patientName(a)}</strong> by text or email. It works today only and is for this appointment.</p>
-      ${emailed === "sent" ? html`<div class="alert alert--success">Emailed to the client.</div>` : emailed === "texted" ? html`<div class="alert alert--success">Texted to the client.</div>` : emailed ? html`<div class="alert alert--warn">${emailed}</div>` : ""}
+      ${emailed === "sent" ? html`<div class="alert alert--success">Emailed to the patient.</div>` : emailed === "texted" ? html`<div class="alert alert--success">Texted to the patient.</div>` : emailed ? html`<div class="alert alert--warn">${emailed}</div>` : ""}
       <label>Link <input type="text" value="${url}" readonly data-select-all></label>
       <div class="row"><button class="btn btn--primary btn--sm" type="button" data-copy="${url}">Copy link</button>
-        ${sms.smsConfig().enabled ? html`<form class="inline-form" method="post" action="/ehr/appointments/${a.id}/checkin-link">${csrfField(req)}<input type="hidden" name="send" value="text"><button class="btn btn--sm" type="submit">Text new link to client</button></form>` : ""}
+        ${sms.smsConfig().enabled ? html`<form class="inline-form" method="post" action="/ehr/appointments/${a.id}/checkin-link">${csrfField(req)}<input type="hidden" name="send" value="text"><button class="btn btn--sm" type="submit">Text new link to patient</button></form>` : ""}
         <a class="btn btn--sm" href="sms:?&body=${encodeURIComponent(`Check in for your appointment: ${url}`)}">Text it (from this phone)</a>
         ${a.email ? html`<form class="inline-form" method="post" action="/ehr/appointments/${a.id}/checkin-link">${csrfField(req)}<input type="hidden" name="send" value="email"><button class="btn btn--sm" type="submit">Email new link</button></form>` : ""}</div>
-      <p class="hint">Making a new link turns off the previous one. Clients can also check in at <strong>${publicBase(req)}/checkin</strong> with their last name and date of birth.</p>
+      <p class="hint">Making a new link turns off the previous one. Patients can also check in at <strong>${publicBase(req)}/checkin</strong> with their last name and date of birth.</p>
     </section>` }));
 });
 
 function checkinBadges(c) {
   const out = [];
-  if (c.flagged) out.push(html`<span class="badge badge--bad">Safety screen positive</span>`);
+  if (c.trt_visit_id) out.push(html`<span class="badge badge--info">Symptom scores</span>`);
   if (c.contact_changes && !c.contact_applied) out.push(html`<span class="badge badge--warn">Contact changes</span>`);
   if (c.insurance_changed) out.push(html`<span class="badge badge--warn">New insurance</span>`);
   return out;
@@ -487,7 +528,7 @@ function dashboardCard(db, user) {
 router.get("/kiosk", requirePerm("schedule:write"), (req, res) => {
   const list = req.db.prepare("SELECT k.*, u.name AS by_name FROM checkin_kiosks k LEFT JOIN users u ON u.id = k.created_by ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC").all();
   res.send(page(req, { title: "Check-in kiosk", active: "schedule", body: html`
-    <div class="page-head"><div><h1>Front-desk check-in kiosk</h1><p>Turn an iPad (or any tablet) into a check-in station clients use in the lobby.</p></div>
+    <div class="page-head"><div><h1>Front-desk check-in kiosk</h1><p>Turn an iPad (or any tablet) into a check-in station patients use in the lobby.</p></div>
       <a class="btn btn--sm" href="/ehr/checkins">Check-ins</a></div>
     <div class="grid grid--2">
       <section class="card stack">
@@ -501,7 +542,7 @@ router.get("/kiosk", requirePerm("schedule:write"), (req, res) => {
           <label>Kiosk name <input name="name" maxlength="60" placeholder="Front desk iPad" required></label>
           <button class="btn btn--primary" type="submit">Make this device a kiosk</button>
         </form>
-        <p class="hint">Between clients the kiosk resets itself after ${KIOSK_IDLE_SECONDS} seconds without a touch, and right after each check-in, so the next person never sees the previous one's screen.</p>
+        <p class="hint">Between patients the kiosk resets itself after ${KIOSK_IDLE_SECONDS} seconds without a touch, and right after each check-in, so the next person never sees the previous one's screen.</p>
       </section>
       <section class="card"><h2>Kiosks</h2>
         ${list.length ? html`<ul class="list-plain">${list.map((k) => html`<li class="row"><strong>${k.name}</strong>
@@ -518,7 +559,7 @@ router.post("/kiosk", requirePerm("schedule:write"), (req, res) => {
   const token = crypto.randomBytes(32).toString("base64url");
   const id = Number(req.db.prepare("INSERT INTO checkin_kiosks (name, token_hash, created_by) VALUES (?, ?, ?)").run(name, sha(token), req.user.id).lastInsertRowid);
   audit(req, "create", "checkin_kiosk", id, null, name);
-  // Sign staff out on this device: the kiosk is used by clients.
+  // Sign staff out on this device: the kiosk is used by patients.
   if (req.session) req.db.prepare("DELETE FROM sessions WHERE id = ?").run(req.session.id);
   const sec = secureCookie(req) ? "; Secure" : "";
   res.append("Set-Cookie", `ehr_sid=; Path=/; HttpOnly; SameSite=Strict${sec}; Max-Age=0`);
@@ -551,17 +592,17 @@ router.get("/checkins/poster", requirePerm("schedule:read"), (req, res) => {
     </article>` }));
 });
 
-/** Admin summary of how clients get their link. */
+/** Admin summary of how patients get their link. */
 function autoLinkCard(req) {
   const rc = require("../checkin-reminders").reminderConfig();
   const mc = mailer.mailConfig(), sc = sms.smsConfig();
   const kiosks = req.db.prepare("SELECT COUNT(*) AS n FROM checkin_kiosks WHERE revoked_at IS NULL").get().n;
   const on = rc.on && rc.base && (mc.enabled || sc.enabled);
   return html`<section class="card ci-ways">
-    <div class="card__head"><h2>How clients get their check-in</h2><div class="row"><a class="btn btn--sm" href="/ehr/checkins/poster">Print lobby QR poster</a>${can(req.user, "schedule:write") ? html`<a class="btn btn--sm" href="/ehr/kiosk">Set up a kiosk</a>` : ""}</div></div>
+    <div class="card__head"><h2>How patients get their check-in</h2><div class="row"><a class="btn btn--sm" href="/ehr/checkins/poster">Print lobby QR poster</a>${can(req.user, "schedule:write") ? html`<a class="btn btn--sm" href="/ehr/kiosk">Set up a kiosk</a>` : ""}</div></div>
     <div class="ci-ways__grid">
       <div><strong>Automatic link</strong><span class="badge badge--${on ? "good" : "muted"}">${on ? `On · ${rc.lead} min before` : "Off"}</span>
-        <p class="small muted">${on ? `Sent by ${[mc.enabled && "email", sc.enabled && "text"].filter(Boolean).join(" or ")} using each client's preferred contact.` : !rc.base ? "Needs EHR_PUBLIC_URL (your site address)." : rc.on ? "Set up email (Resend) or texting (Twilio) to turn this on." : "Turned off (EHR_CHECKIN_AUTO=0)."}</p></div>
+        <p class="small muted">${on ? `Sent by ${[mc.enabled && "email", sc.enabled && "text"].filter(Boolean).join(" or ")} using each patient's preferred contact.` : !rc.base ? "Needs EHR_PUBLIC_URL (your site address)." : rc.on ? "Set up email (Resend) or texting (Twilio) to turn this on." : "Turned off (EHR_CHECKIN_AUTO=0)."}</p></div>
       <div><strong>Email</strong><span class="badge badge--${mc.enabled ? "good" : "muted"}">${mc.enabled ? "Ready" : "Not set up"}</span></div>
       <div><strong>Text</strong><span class="badge badge--${sc.enabled ? "good" : "muted"}">${sc.enabled ? "Ready" : "Not set up"}</span>
         ${sc.enabled ? "" : html`<p class="small muted">Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM in Render.</p>`}</div>
@@ -588,20 +629,10 @@ router.get("/checkins", requirePerm("schedule:read"), (req, res) => {
   const mine = req.user.role === "clinician" && req.query.all !== "1";
   const rows = req.db.prepare(`SELECT a.id AS appt_id, a.start_at, a.end_at, a.type, a.modality, a.status, a.clinician_id, u.name AS clinician_name,
       p.id AS patient_id, p.first_name, p.last_name, p.preferred_name,
-      c.id AS checkin_id, c.started_at, c.completed_at, c.link_sent_via, c.flagged, c.contact_changes, c.contact_applied, c.insurance_changed, c.reviewed_at, c.quick
+      c.id AS checkin_id, c.started_at, c.completed_at, c.link_sent_via, c.trt_visit_id, c.contact_changes, c.contact_applied, c.insurance_changed, c.reviewed_at, c.quick
     FROM appointments a JOIN patients p ON p.id = a.patient_id JOIN users u ON u.id = a.clinician_id LEFT JOIN checkins c ON c.appointment_id = a.id
     WHERE substr(a.start_at,1,10) = ? ${mine ? "AND a.clinician_id = ?" : ""}
     ORDER BY a.start_at, u.name, p.last_name`).all(day, ...(mine ? [req.user.id] : []));
-  // Group sessions: same start time, clinician and type 'group'.
-  const groups = new Map();
-  const singles = [];
-  for (const r of rows) {
-    if (r.type === "group") {
-      const k = `${r.start_at}|${r.clinician_id}`;
-      if (!groups.has(k)) groups.set(k, { start_at: r.start_at, end_at: r.end_at, clinician_name: r.clinician_name, modality: r.modality, members: [] });
-      groups.get(k).members.push(r);
-    } else singles.push(r);
-  }
   audit(req, "view", "checkins", null, null, day);
   const memberRow = (r, { single = false } = {}) => {
     const st = rosterStatus(r);
@@ -613,26 +644,12 @@ router.get("/checkins", requirePerm("schedule:read"), (req, res) => {
       ${checkinBadges(r)}${r.reviewed_at ? html`<span class="badge badge--good">Reviewed</span>` : ""}
       ${single ? html`<span class="muted small roster__clin">${r.clinician_name}</span>` : ""}</li>`;
   };
-  const counted = (list) => {
-    const active = list.filter((r) => !["cancelled", "no_show"].includes(rosterStatus(r).key));
-    return { here: active.filter((r) => rosterStatus(r).key === "in").length, total: active.length };
-  };
   res.send(page(req, { title: "Check-ins", active: "schedule", body: html`
-    <div class="page-head"><div><h1>Check-ins</h1><p>${fmtDate(day)}${mine ? " · your sessions" : ""} · clients check in at <strong>${publicBase(req)}/checkin</strong></p></div>
+    <div class="page-head"><div><h1>Check-ins</h1><p>${fmtDate(day)}${mine ? " · your sessions" : ""} · patients check in at <strong>${publicBase(req)}/checkin</strong></p></div>
       <div class="row">${req.user.role === "clinician" ? html`<a class="btn btn--sm" href="/ehr/checkins?date=${day}${mine ? "&all=1" : ""}">${mine ? "Show everyone" : "Only mine"}</a>` : ""}<a class="btn btn--sm" href="/ehr/schedule">Schedule</a></div></div>
     ${autoLinkCard(req)}
-    ${groups.size ? html`<h2 class="section-title">Group sessions</h2>
-      <div class="roster-grid">${[...groups.values()].map((g) => { const n = counted(g.members); return html`
-        <section class="card roster">
-          <div class="roster__head">
-            <div><strong>${fmtTime(g.start_at)}–${fmtTime(g.end_at)} group</strong><div class="muted small">${g.clinician_name}${g.modality === "telehealth" ? " · Telehealth" : ""}</div></div>
-            <div class="roster__count"><b>${n.here}</b> of ${n.total} here</div>
-          </div>
-          <div class="roster__bar" aria-hidden="true"><i style="width:${n.total ? Math.round((n.here / n.total) * 100) : 0}%"></i></div>
-          <ul class="roster__list">${g.members.map(memberRow)}</ul>
-        </section>`; })}</div>` : ""}
-    <h2 class="section-title">${groups.size ? "Individual appointments" : "Appointments"}</h2>
-    <section class="card">${singles.length ? html`<ul class="roster__list">${singles.map((r) => memberRow(r, { single: true }))}</ul>` : html`<p class="muted">No individual appointments.</p>`}</section>` }));
+    <h2 class="section-title">Appointments</h2>
+    <section class="card">${rows.length ? html`<ul class="roster__list">${rows.map((r) => memberRow(r, { single: true }))}</ul>` : html`<p class="muted">No appointments.</p>`}</section>` }));
 });
 
 const FIELD_LABEL = { phone: "Phone", email: "Email", address_line1: "Street address", city: "City", state: "State", zip: "ZIP" };
@@ -649,13 +666,12 @@ router.get("/checkins/:id", requirePerm("schedule:read"), (req, res) => {
   res.send(page(req, { title: `Check-in · ${patientName(c)}`, active: "schedule", body: html`
     <div class="page-head"><div><h1>${patientName(c)}</h1><p>${fmtTime(c.start_at)} with ${c.clinician_name} · ${c.completed_at ? `checked in ${fmtTimestamp(c.completed_at)}` : "not finished"}</p></div>
       <div class="row"><a class="btn btn--sm" href="/ehr/patients/${c.patient_id}">Open chart</a><a class="btn btn--sm" href="/ehr/checkins">All check-ins</a></div></div>
-    ${c.flagged ? html`<div class="alert alert--error" role="alert"><strong>Safety screen positive.</strong> The client endorsed thoughts of self-harm on the PHQ-9 (item 9). They were shown crisis resources. Follow up before or at the start of the session and document a risk assessment.</div>` : ""}
     <div class="grid grid--2">
       <section class="card"><h2>Contact information</h2>
-        ${ch ? html`<table class="table"><thead><tr><th>Field</th><th>On file</th><th>Client says</th></tr></thead><tbody>
+        ${ch ? html`<table class="table"><thead><tr><th>Field</th><th>On file</th><th>Patient says</th></tr></thead><tbody>
           ${Object.entries(ch).map(([k, v]) => html`<tr><td>${FIELD_LABEL[k] || k}</td><td>${pt[k] || html`<span class="muted">—</span>`}</td><td><strong>${v}</strong></td></tr>`)}</tbody></table>
           ${c.contact_applied ? html`<p class="badge badge--good">Applied to the chart</p>` : canWrite ? html`<form method="post" action="/ehr/checkins/${c.id}/apply-contact" style="margin-top:.75rem">${csrfField(req)}<button class="btn btn--primary btn--sm" type="submit">Update the chart</button></form>` : ""}`
-          : html`<p class="muted">Client confirmed their contact information is correct.</p>`}
+          : html`<p class="muted">Patient confirmed their contact information is correct.</p>`}
       </section>
       <section class="card"><h2>Insurance</h2>
         ${c.insurance_changed ? html`<p><strong>New insurance:</strong> ${c.insurance_payer}${c.insurance_member_id ? ` · Member ID ${c.insurance_member_id}` : ""}${c.insurance_relation ? ` · Relationship to policyholder: ${O.labelFor(O.SUBSCRIBER_RELATIONSHIPS, c.insurance_relation).replace(/^\S+ · /, "")}` : ""}</p>
@@ -663,17 +679,36 @@ router.get("/checkins/:id", requirePerm("schedule:read"), (req, res) => {
           <p class="hint">Verify eligibility, then update the policy on the chart's Overview (Insurance).</p>`
           : c.insurance_changed === 0 ? html`<p class="muted">No change.</p>` : html`<p class="muted">Not answered.</p>`}
       </section>
-      <section class="card"><h2>Symptom check</h2>
-        <p class="muted">None recorded at check-in.</p>
-      </section>
+      <section class="card" id="symptoms"><h2>Symptom scores</h2>${symptomReview(req, c)}</section>
       <section class="card"><h2>Consent</h2>
         ${c.consent_at ? html`<p>Signed by typing <strong>${c.consent_name}</strong> on ${fmtTimestamp(c.consent_at)}.</p>`
-          : prior ? html`<p>On file: signed by <strong>${prior.consent_name}</strong> on ${fmtTimestamp(prior.consent_at)}${c.quick ? " (returning client, one-tap check-in)" : ""}.</p>`
+          : prior ? html`<p>On file: signed by <strong>${prior.consent_name}</strong> on ${fmtTimestamp(prior.consent_at)}${c.quick ? " (returning patient, one-tap check-in)" : ""}.</p>`
           : html`<p class="muted">Not signed.</p>`}
         ${c.reviewed_at ? html`<p class="badge badge--good">Reviewed</p>` : html`<form method="post" action="/ehr/checkins/${c.id}/reviewed">${csrfField(req)}<button class="btn btn--sm" type="submit">Mark reviewed</button></form>`}
       </section>
     </div>` }));
 });
+
+/** Symptom scores submitted at check-in, with the change from the patient's previous visit check. Clinical staff only. */
+function symptomReview(req, c) {
+  if (!c.trt_visit_id) return html`<p class="muted">${wantsSymptoms(req.db, c.patient_id) ? "Not answered at check-in." : "Not asked (no active TRT program)."}</p>`;
+  if (!can(req.user, "clinical:read")) return html`<p class="muted">Submitted. Clinical staff can see the scores.</p>`;
+  const { SYMPTOMS } = require("./trt");
+  const v = req.db.prepare("SELECT * FROM trt_visits WHERE id = ?").get(c.trt_visit_id);
+  if (!v) return html`<p class="muted">Not answered at check-in.</p>`;
+  const prev = req.db.prepare(`SELECT * FROM trt_visits WHERE patient_id = ? AND id <> ? AND (visit_date < ? OR (visit_date = ? AND id < ?))
+    AND (${SYMPTOMS.map((q) => `${q.key} IS NOT NULL`).join(" OR ")}) ORDER BY visit_date DESC, id DESC LIMIT 1`).get(v.patient_id, v.id, v.visit_date, v.visit_date, v.id);
+  const change = (k) => {
+    if (!prev || prev[k] == null || v[k] == null) return html`<span class="muted">—</span>`;
+    const d = v[k] - prev[k];
+    if (!d) return html`<span class="muted">No change</span>`;
+    return html`<span class="badge badge--${d > 0 ? "good" : "warn"}">${d > 0 ? "▲ +" : "▼ "}${d}</span>`;
+  };
+  return html`<p class="muted small">0 = worst, 10 = best.${prev ? ` Change is from ${fmtDate(prev.visit_date)}.` : " No earlier scores to compare."}</p>
+    <table class="table"><thead><tr><th scope="col">Symptom</th><th scope="col" class="num">Today</th><th scope="col" class="num">Last time</th><th scope="col">Change</th></tr></thead>
+    <tbody>${SYMPTOMS.map((q) => html`<tr><td>${q.label}</td><td class="num"><strong>${v[q.key] ?? ""}</strong></td><td class="num">${prev && prev[q.key] != null ? prev[q.key] : ""}</td><td>${change(q.key)}</td></tr>`)}</tbody></table>
+    <p><a href="/ehr/patients/${c.patient_id}/trt">Open the TRT tab</a></p>`;
+}
 
 router.post("/checkins/:id/apply-contact", requirePerm("patients:write"), (req, res) => {
   const c = req.db.prepare("SELECT * FROM checkins WHERE id = ?").get(Number(req.params.id));
@@ -685,7 +720,7 @@ router.post("/checkins/:id/apply-contact", requirePerm("patients:write"), (req, 
   }
   req.db.prepare("UPDATE checkins SET contact_applied = 1 WHERE id = ?").run(c.id);
   audit(req, "update", "patient", c.patient_id, c.patient_id, `from check-in: ${cols.join(",")}`);
-  req.flash("success", "Chart updated with the client's new contact information.");
+  req.flash("success", "Chart updated with the patient's new contact information.");
   res.redirect(`/ehr/checkins/${c.id}`);
 });
 

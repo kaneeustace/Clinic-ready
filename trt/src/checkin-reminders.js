@@ -1,13 +1,14 @@
 "use strict";
 /*
- * Automatic check-in links: before each of today's appointments, email or text the client their personal check-in link.
+ * Automatic check-in links: before each of today's appointments, email or text the patient their personal check-in link.
  *
  *   EHR_CHECKIN_AUTO=0              turn automatic sending off (default on when email or texting is set up)
  *   EHR_CHECKIN_LEAD_MINUTES=60     how long before the appointment to send (10–720)
  *   EHR_PUBLIC_URL                  the site address used in the link (Render sets RENDER_EXTERNAL_URL automatically)
  *
- * Channel: the client's preferred contact method (text → text, email → email); otherwise email when there is an
- * address, else text. Each appointment is sent at most once. Messages contain the clinic name and a link only.
+ * Channel: the patient's preferred contact method (text → text, email → email); otherwise email when there is an
+ * address, else text. Each appointment is sent at most once. No PHI in messages: only the clinic name, the time and a
+ * link. Never the patient's name, the provider, the visit type or anything about treatment.
  */
 const { nowLocal } = require("./views");
 const { audit } = require("./audit");
@@ -36,15 +37,15 @@ function pickChannel(p, mailOn, smsOn) {
   return null;
 }
 
-function messages(clinic, url, startLocal, isGroup) {
+function messages(clinic, url, startLocal) {
   const h = Number(startLocal.slice(11, 13)), m = startLocal.slice(14, 16);
   const time = `${h % 12 || 12}:${m} ${h < 12 ? "AM" : "PM"}`;
-  const what = isGroup ? "group" : "appointment";
+  const what = "appointment";
   return {
     text: `${clinic}: check in for your ${time} ${what} from your phone: ${url} (link works today only). Reply STOP to opt out.`,
     subject: `Check in for your ${time} ${what} · ${clinic}`,
-    mailText: `Hello,\n\nYou can check in for today's ${time} ${what} with ${clinic} from your phone:\n${url}\n\nThe link works today only.\n\nIn crisis? Call or text 988.`,
-    mailHtml: `<p>Hello,</p><p>You can check in for today's <strong>${time}</strong> ${what} with ${clinic.replace(/[<>&]/g, "")} from your phone.</p><p><a href="${url}" style="display:inline-block;background:#315de7;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600">Check in now</a></p><p style="color:#5d6b7e;font-size:13px">The link works today only. In crisis? Call or text 988.</p>`,
+    mailText: `Hello,\n\nYou can check in for today's ${time} ${what} with ${clinic} from your phone:\n${url}\n\nThe link works today only.`,
+    mailHtml: `<p>Hello,</p><p>You can check in for today's <strong>${time}</strong> ${what} with ${clinic.replace(/[<>&]/g, "")} from your phone.</p><p><a href="${url}" style="display:inline-block;background:#315de7;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:600">Check in now</a></p><p style="color:#5d6b7e;font-size:13px">The link works today only.</p>`,
   };
 }
 
@@ -54,7 +55,7 @@ async function runReminders(db, { now = nowLocal(), cfg = reminderConfig(), mail
   if (!cfg.on || !cfg.base || (!mailCfg.enabled && !smsCfg.enabled)) return out;
   const { newToken } = require("./routes/checkin");
   const clinic = require("./clinic").getClinic(db).name;
-  const rows = db.prepare(`SELECT a.id, a.patient_id, a.start_at, a.type, p.email, p.phone, p.preferred_contact
+  const rows = db.prepare(`SELECT a.id, a.patient_id, a.start_at, p.email, p.phone, p.preferred_contact
     FROM appointments a JOIN patients p ON p.id = a.patient_id LEFT JOIN checkins c ON c.appointment_id = a.id
     WHERE a.status = 'scheduled' AND a.start_at > ? AND a.start_at <= ? AND substr(a.start_at,1,10) = ?
       AND (c.id IS NULL OR (c.link_sent_at IS NULL AND c.completed_at IS NULL AND c.started_at IS NULL))
@@ -64,7 +65,7 @@ async function runReminders(db, { now = nowLocal(), cfg = reminderConfig(), mail
     if (!channel) { out.skipped++; continue; }
     const token = newToken(db, a.id, a.patient_id, { source: "link" });
     const url = `${cfg.base}/checkin/s/${token}`;
-    const msg = messages(clinic, url, a.start_at, a.type === "group");
+    const msg = messages(clinic, url, a.start_at);
     try {
       if (channel === "text") await sms.sendSms({ to: a.phone, body: msg.text }, smsCfg);
       else await mailer.sendMail({ to: a.email, subject: msg.subject, text: msg.mailText, html: msg.mailHtml }, mailCfg);
