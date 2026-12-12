@@ -16,15 +16,18 @@ const { audit } = require("../audit");
 const { html, raw, page, csrfField } = require("../views");
 const ai = require("../ai-review");
 const { reviewPanel } = require("./notes");
+const { TYPES } = require("../note-types");
 
 const router = express.Router();
 const MAX_BYTES = 10 * 1024 * 1024; // keep well under the API's request limit
 const MAX_PAGES = 100;
-const NOTE_TYPES = ["", "progress (psychotherapy)", "intake / diagnostic assessment", "group", "psychiatry / medication management",
-  "case management", "peer support", "crisis", "treatment plan", "discharge summary", "other"];
+// The 7 ChartReady TRT note types (labels from src/note-types.js), plus "other" for anything else.
+const NOTE_TYPES = ["", ...Object.values(TYPES).map((t) => t.label), "Other"];
 
-// Quick picks for the reviewer context; ticked labels lead the typed context ("Telehealth; CPT 90837; ...").
-const CONTEXT_PICKS = ["Telehealth", "Group session", "Family session", "Crisis", "CPT 90791", "CPT 90832", "CPT 90834", "CPT 90837"];
+// Quick picks for the reviewer context; ticked labels lead the typed context ("Telehealth; CPT 99214; ...").
+const CONTEXT_PICKS = ["Telehealth", "New patient", "Starting therapy", "Dose change", "High hematocrit", "PSA rise",
+  "CPT 99204", "CPT 99213", "CPT 99214", "CPT 96372 (injection)", "J1071 (cypionate)", "Pellet insertion (11980)"];
+const PAYER_LABELS = { commercial: "Commercial insurance", medicare: "Medicare", medicaid: "Medicaid", cash: "Self-pay (cash)" };
 
 /** Combine the ticked quick picks and the typed context into the text sent for review (max 500 chars). */
 function buildContext(picks, typed) {
@@ -45,10 +48,10 @@ function scanPage(req, res, { values = {}, error = null, review = null, file = n
     title: "Note scanner",
     active: "scan",
     body: html`
-      <div class="page-head"><div><h1>Note scanner</h1><p>Upload a PDF note and the AI checks it for insurance compliance: medical necessity, plan linkage, interventions, response, risk, time and coding.</p></div></div>
+      <div class="page-head"><div><h1>Note scanner</h1><p>Upload a PDF note and the AI checks it for insurance compliance: medical necessity, lab monitoring and follow-up, dose decisions, injection details, E/M level and coding.</p></div></div>
       ${on ? "" : html`<div class="alert alert--warn" role="note">The note scanner uses AI review, which is turned off or not working.
         An administrator can check it under <a href="/ehr/admin#ai">Administration → AI note review</a>.</div>`}
-      ${review ? html`${file ? html`<p class="muted small">Results for ${file.pages} page${file.pages === 1 ? "" : "s"} · ${Math.max(1, Math.round(file.bytes / 1024))} KB · ${{ commercial: "commercial", medicare: "Medicare", medicaid: "Medicaid", ahcccs: "AHCCCS" }[values.payer] || ""} rules</p>` : ""}${reviewPanel(review)}<h2 class="small muted" style="margin-top:1.5rem">Scan another PDF</h2>` : ""}
+      ${review ? html`${file ? html`<p class="muted small">Results for ${file.pages} page${file.pages === 1 ? "" : "s"} · ${Math.max(1, Math.round(file.bytes / 1024))} KB · ${PAYER_LABELS[values.payer] || ""} rules</p>` : ""}${reviewPanel(review)}<h2 class="small muted" style="margin-top:1.5rem">Scan another PDF</h2>` : ""}
       <section class="card">
         ${error ? html`<div class="alert alert--error" role="alert">${error}</div>` : ""}
         <form method="post" action="/ehr/scan" class="stack" data-pdf-upload>
@@ -59,12 +62,12 @@ function scanPage(req, res, { values = {}, error = null, review = null, file = n
               <input type="file" accept="application/pdf,.pdf" data-pdf-file required>
               <span class="hint">Up to 10 MB and 100 pages. Scanned or handwritten notes work if they're legible.</span></label>
             <label>Payer
-              <select name="payer">${Object.keys(ai.PDF_PAYERS).map((k) => html`<option value="${k}" ${k === (values.payer || "commercial") ? raw("selected") : ""}>${{ commercial: "Commercial insurance", medicare: "Medicare", medicaid: "Medicaid (other state)", ahcccs: "AHCCCS (Arizona Medicaid)" }[k]}</option>`)}</select></label>
+              <select name="payer">${Object.keys(ai.PDF_PAYERS).map((k) => html`<option value="${k}" ${k === (values.payer || "commercial") ? raw("selected") : ""}>${PAYER_LABELS[k] || k}</option>`)}</select></label>
             <label>Note type <span class="hint">(optional)</span>
               <select name="note_type">${NOTE_TYPES.map((t) => html`<option value="${t}" ${t === (values.note_type || "") ? raw("selected") : ""}>${t ? t[0].toUpperCase() + t.slice(1) : "Let the AI tell"}</option>`)}</select></label>
             <fieldset class="span-all"><legend>Quick picks <span class="hint">(optional, added to what the reviewer is told)</span></legend>
               <div class="row">${CONTEXT_PICKS.map((x) => html`<label class="check"><input type="checkbox" name="context_pick" value="${x}" ${(values.picks || []).includes(x) ? raw("checked") : ""}> ${x}</label>`)}</div></fieldset>
-            <label class="span-all">Anything the reviewer should know <span class="hint">(optional, e.g. billed CPT 90837, telehealth)</span>
+            <label class="span-all">Anything the reviewer should know <span class="hint">(optional, e.g. billed 99214 and 96372, trough 380 ng/dL)</span>
               <input type="text" name="context" maxlength="500" value="${values.context || ""}"></label>
           </div>
           <p class="hint" data-pdf-status role="status"></p>
@@ -100,4 +103,4 @@ router.post("/scan", requirePerm("clinical:write"), async (req, res) => {
   scanPage(req, res, { values, review: { rules: [], ai: result }, file: { pages, bytes: buf.length } }, result.ok ? 200 : 502);
 });
 
-module.exports = { router, pageCount, buildContext, CONTEXT_PICKS };
+module.exports = { router, pageCount, buildContext, CONTEXT_PICKS, NOTE_TYPES };

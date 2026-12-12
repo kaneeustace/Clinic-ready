@@ -156,18 +156,19 @@ test("photos: new picture kinds are offered, saved (as 'other' + caption) and sh
 test("scan: quick-pick checkboxes are prepended to the context sent for review", async () => {
   const c = await t.login("nurse");
   const form = await c.get("/ehr/scan");
-  for (const x of ["Telehealth", "Group session", "Family session", "Crisis", "CPT 90791", "CPT 90832", "CPT 90834", "CPT 90837"]) {
+  for (const x of ["Telehealth", "New patient", "Starting therapy", "Dose change", "High hematocrit", "PSA rise", "CPT 99214", "CPT 96372 \\(injection\\)", "J1071 \\(cypionate\\)"]) {
     assert.match(form.text, new RegExp(`name="context_pick" value="${x}"`), x);
   }
   const PDF = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n3 0 obj << /Type /Page >> endobj\n%%EOF\n");
   const r = await c.post("/ehr/scan", { pdf_data: `data:application/pdf;base64,${PDF.toString("base64")}`, payer: "commercial",
-    context_pick: ["Telehealth", "CPT 90837", "bogus"], context: "Client in car" });
+    context_pick: ["Telehealth", "CPT 99214", "bogus"], context: "Patient at home" });
   assert.equal(r.status, 200, r.text.slice(0, 300));
-  assert.match(lastReq.messages[0].content[1].text, /Telehealth; CPT 90837; Client in car/);
+  assert.match(lastReq.messages[0].content[1].text, /Telehealth; CPT 99214; Patient at home/);
   assert.doesNotMatch(lastReq.messages[0].content[1].text, /bogus/);
   assert.match(r.text, /value="Telehealth" checked/);
   assert.equal(buildContext([], " typed "), "typed");
-  assert.equal(buildContext("Crisis", ""), "Crisis");
+  assert.equal(buildContext("Dose change", ""), "Dose change");
+  assert.equal(buildContext("Crisis", ""), "");
 });
 
 /* ---------------- 6. Website form ---------------- */
