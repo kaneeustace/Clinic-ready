@@ -184,7 +184,7 @@ function readRx(b, db, patient, user) {
   v.allow_duplicate = b.allow_duplicate === "1" ? 1 : 0;
   v.allergy_override = b.allergy_override === "1" ? 1 : 0;
   v.renewed_from = /^\d+$/.test(String(b.renewed_from || "")) ? Number(b.renewed_from) : null;
-  // Diagnosis: the client's active diagnoses as a dropdown, with "Other" for any ICD-10 code.
+  // Diagnosis: the patient's active diagnoses as a dropdown, with "Other" for any ICD-10 code.
   v.diagnosis = (O.readChoice(b, "diagnosis", { other: true, max: 10 }) || "").toUpperCase();
   // Saved pharmacy: fills the pharmacy text fields when they're blank.
   v.pharmacy_id = /^\d+$/.test(String(b.pharmacy_id || "")) ? String(b.pharmacy_id) : "";
@@ -213,7 +213,7 @@ function readRx(b, db, patient, user) {
   else if (!e.schedule && Number(v.refills || 0) > MAX_REFILLS[v.schedule]) e.refills = v.schedule === "II" ? "Schedule II prescriptions can't have refills." : `At most ${MAX_REFILLS[v.schedule]} refills${v.schedule ? ` for Schedule ${v.schedule}` : ""}.`;
   if (v.diagnosis && !ICD_RE.test(v.diagnosis)) e.diagnosis = "Enter an ICD-10 code like E29.1.";
   if (!DELIVERY_LABEL[v.delivery]) e.delivery = "Choose how the prescription gets to the pharmacy.";
-  else if (v.schedule === "II" && v.delivery === "fax") e.delivery = "Schedule II prescriptions can't be faxed (except in narrow hospice/LTC cases). Print it for the client.";
+  else if (v.schedule === "II" && v.delivery === "fax") e.delivery = "Schedule II prescriptions can't be faxed (except in narrow hospice/LTC cases). Print it for the patient.";
   else if (v.schedule === "II" && v.delivery === "phone") e.delivery = "Schedule II prescriptions can't be phoned in except in an emergency. Print it.";
   if (["fax", "phone"].includes(v.delivery) && !v.pharmacy) e.pharmacy = "Enter the pharmacy.";
   if (!isDate(v.written_on)) e.written_on = "Enter the date written.";
@@ -348,7 +348,7 @@ function rxTab(req, res, patient, { v = null, e = {} } = {}, status = 200) {
           <label class="span-all">Note to pharmacist <span class="hint">(optional)</span><input type="text" name="pharmacy_note" maxlength="1000" value="${v.pharmacy_note || ""}"></label>
           <label class="span-all">Send by ${select("delivery", DELIVERY, v.delivery)}${errText(e, "delivery")}
             <span class="hint">Controlled substances can't be sent electronically from here (that needs a DEA-certified EPCS service). Print and sign by hand, fax a hand-signed copy (C-III to C-V), or enter it in your e-prescribing system and record it here.</span></label>
-          <label class="check span-all"><input type="checkbox" name="pdmp_checked" value="1" ${v.pdmp_checked ? raw("checked") : ""}> For controlled substances: I checked the state prescription monitoring program (PDMP) for this client today.${errText(e, "pdmp_checked")}</label>
+          <label class="check span-all"><input type="checkbox" name="pdmp_checked" value="1" ${v.pdmp_checked ? raw("checked") : ""}> For controlled substances: I checked the state prescription monitoring program (PDMP) for this patient today.${errText(e, "pdmp_checked")}</label>
           ${e.allow_duplicate ? html`<label class="check span-all"><input type="checkbox" name="allow_duplicate" value="1"> Keep both active</label>` : ""}
           ${e.allergy_override ? html`<label class="check span-all"><input type="checkbox" name="allergy_override" value="1"> Prescribe anyway (allergy reviewed)</label>` : ""}
           <label class="span-all">Your password <span class="hint">(signs the prescription)</span><input type="password" name="password" autocomplete="current-password" required>${errText(e, "password")}</label>
@@ -451,7 +451,7 @@ for (const [action, status, verb] of [["discontinue", "discontinued", "discontin
     if (!reason) { req.flash("error", "Enter a reason."); return res.redirect(`/ehr/patients/${rx.patient_id}/prescriptions`); }
     endRx(req.db, rx, status, req.user.id, reason);
     audit(req, action, "prescription", rx.id, rx.patient_id);
-    req.flash("success", `Prescription ${verb}. ${rx.delivery === "print" || rx.delivery === "fax" ? "If the client or pharmacy has the paper copy, let the pharmacy know." : "Cancel it with the pharmacy too."}`);
+    req.flash("success", `Prescription ${verb}. ${rx.delivery === "print" || rx.delivery === "fax" ? "If the patient or pharmacy has the paper copy, let the pharmacy know." : "Cancel it with the pharmacy too."}`);
     res.redirect(`/ehr/patients/${rx.patient_id}/prescriptions`);
   });
 }
@@ -568,7 +568,7 @@ router.get("/prescriptions", gate((u) => can(u, "clinical:read")), (req, res) =>
       <button class="btn btn--sm" type="submit">Show</button>
     </form>
     <section class="card">${rows.length ? html`<div class="table-wrap"><table class="table">
-      <thead><tr><th>Written</th><th>Client</th><th>Medication</th><th class="num">Qty</th><th>Refills</th><th>Prescriber</th><th>Status</th></tr></thead>
+      <thead><tr><th>Written</th><th>Patient</th><th>Medication</th><th class="num">Qty</th><th>Refills</th><th>Prescriber</th><th>Status</th></tr></thead>
       <tbody>${rows.map((r) => html`<tr class="${r.status === "voided" ? "is-voided" : ""}">
         <td>${fmtDate(r.written_on)}</td>
         <td><a href="/ehr/patients/${r.patient_id}/prescriptions">${patientName(r)}</a><br><span class="small muted">MRN ${r.mrn}</span></td>

@@ -104,6 +104,9 @@ function parseSubmission(body) {
     const v = str(body[field]);
     if (v && !values[col]) values[col] = v;
   }
+  // Insurance: a payer from the list, or "Other" with the name typed in insurance_other.
+  if (/^(other|__other)$/i.test(values.insurance)) values.insurance = str(body.insurance_other) || "Other";
+  else if (!values.insurance && str(body.insurance_other)) values.insurance = str(body.insurance_other);
   const fields = {};
   const tooLong = (col, lbl) => { if (values[col].length > MAX[col]) fields[col] = `${lbl} must be ${MAX[col]} characters or fewer.`; };
 

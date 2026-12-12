@@ -1,11 +1,12 @@
 "use strict";
 /*
- * Patient portal. Clients sign in at /portal with their own account (separate from staff users), created only from a
- * staff invitation. They see upcoming appointments (and can check in), message the clinic, read their record (allergies,
- * medications, problems, results, treatment plan goals, signed visit notes), download it as FHIR, and connect health
- * apps (SMART on FHIR, patient/ scopes).
+ * Patient portal. Patients sign in at /portal with their own account (separate from staff users), created only from a
+ * staff invitation. The home page shows the next injection due and dose history (trt_doses, never lot numbers), lab
+ * results with typical reference ranges (no internal alert wording), the next appointment, messages and medications.
+ * Patients can check in, message the clinic, read their record (allergies, medications, health concerns, results,
+ * signed visit notes), download it as FHIR, and connect health apps (SMART on FHIR, patient/ scopes).
  *
- * Client side (mounted at /portal, own session cookie):
+ * Patient side (mounted at /portal, own session cookie; the router keeps its historical name clientRouter):
  *   GET/POST /login, POST /logout, GET/POST /invite/:token, GET/POST /forgot, GET/POST /reset/:token
  *   GET /                     home            GET /appointments         POST /appointments/:id/checkin
  *   GET /messages, /messages/new, /messages/:id    POST /messages, /messages/:id/reply
@@ -16,8 +17,8 @@
  *   GET /patients/:id/portal  chart tab: access, invite, messages     POST .../portal/invite, /invite/send, /access, /messages
  *   GET /messages             inbox                                     POST /portal-messages/:id/handled
  *
- * Privacy: psychotherapy notes and release forms are never shown. Signed visit notes are shown unless the clinic turns
- * that off (Clinic settings -> Programs). Emails and texts never contain clinical information, only a link.
+ * Privacy: only signed notes are shown, and only while the clinic has visit notes turned on (clinic_settings.portal_notes,
+ * Clinic settings -> Patient portal). Drafts never are. Emails and texts never contain clinical information, only a link.
  * Not yet supported: parent/guardian (proxy) access.
  */
 const crypto = require("node:crypto");
@@ -142,7 +143,7 @@ function layout(req, { title, body, active = null }) {
       </header>
       ${p ? html`<nav class="portal__nav" aria-label="Portal">${NAV.map(([path, label]) => html`<a href="/portal${path}" ${active === path ? raw('aria-current="page"') : ""}>${label}${path === "/messages" && unread ? html` <span class="nav-count">${unread}</span>` : ""}</a>`)}</nav>` : ""}
       <main class="portal__main">${flashes}${body}</main>
-      <footer class="portal__foot"><p>For an emergency, call 911. For a mental health crisis, call or text 988.</p>${c.phone ? html`<p>${c.name} · ${c.phone}</p>` : ""}</footer>
+      <footer class="portal__foot"><p>For an emergency, call 911.</p>${c.phone ? html`<p>${c.name} · ${c.phone}</p>` : ""}</footer>
     </div>` });
 }
 const firstName = (p) => p.preferred_name || p.first_name;
@@ -264,7 +265,7 @@ function completeSetup(kind) {
     } else {
       accountId = Number(req.db.prepare("INSERT INTO portal_accounts (patient_id, email, password_hash) VALUES (?, ?, ?)").run(p.id, v.email, hashPassword(pw)).lastInsertRowid);
     }
-    // Single use, and any other open invitation or reset link for this client stops working too.
+    // Single use, and any other open invitation or reset link for this patient stops working too.
     req.db.prepare("UPDATE portal_tokens SET used_at = datetime('now') WHERE patient_id = ? AND used_at IS NULL").run(p.id);
     audit(sys(req), existing ? "portal_password_set" : "portal_account_created", "portal_account", accountId, p.id, kind);
     createSession(req, res, accountId);
@@ -327,21 +328,73 @@ function apptLine(req, a, { withCheckin = true } = {}) {
     </div></li>`;
 }
 
+/* TRT summary for the patient: doses (never lot numbers) and lab results with typical reference ranges. */
+// Typical adult male reference ranges. Labs differ, so the page says so; there is no alert wording for patients.
+const PORTAL_LABS = [
+  { key: "total_t", label: "Total testosterone", unit: "ng/dL", range: "264–916", digits: 0 },
+  { key: "hematocrit", label: "Hematocrit", unit: "%", range: "38.3–48.6", digits: 1 },
+  { key: "psa", label: "PSA", unit: "ng/mL", range: "0–4.0", digits: 2 },
+  { key: "estradiol", label: "Estradiol", unit: "pg/mL", range: "10–40", digits: 0 },
+];
+const fmtNum = (n, d) => (n == null ? "" : String(Math.round(n * 10 ** d) / 10 ** d));
+const labsFor = (db, pid) => db.prepare(`SELECT drawn_on, ${PORTAL_LABS.map((l) => l.key).join(", ")} FROM trt_labs WHERE patient_id = ?
+  AND (${PORTAL_LABS.map((l) => `${l.key} IS NOT NULL`).join(" OR ")}) ORDER BY drawn_on DESC, id DESC LIMIT 12`).all(pid);
+const dosesFor = (db, pid, limit = 10) => db.prepare(`SELECT given_on, kind, medication, dose_mg, days_supply FROM trt_doses
+  WHERE patient_id = ? AND voided_at IS NULL ORDER BY given_on DESC, id DESC LIMIT ?`).all(pid, limit);
+function medName(v) {
+  const m = require("./trt").MEDICATIONS.find((x) => x.value === v);
+  return m ? m.label : humanize(v || "");
+}
+function labsTable(labs) {
+  if (!labs.length) return html`<p class="muted">No results yet.</p>`;
+  return html`<div class="table-wrap"><table class="table"><thead><tr><th scope="col">Date</th>${PORTAL_LABS.map((l) => html`<th scope="col" class="num">${l.label}<br><span class="small muted">${l.unit} · typical ${l.range}</span></th>`)}</tr></thead>
+    <tbody>${labs.map((r) => html`<tr><td>${fmtDate(r.drawn_on)}</td>${PORTAL_LABS.map((l) => html`<td class="num">${r[l.key] == null ? "—" : fmtNum(r[l.key], l.digits)}</td>`)}</tr>`)}</tbody></table></div>
+    <p class="small muted">Typical ranges are for adult men. Your lab's ranges may be a little different, and your care team will go over what your results mean for you.</p>`;
+}
+function dosesList(doses) {
+  if (!doses.length) return html`<p class="muted">No doses recorded yet.</p>`;
+  return html`<ul class="list-plain">${doses.map((d) => html`<li><strong>${fmtDate(d.given_on)}</strong> · ${medName(d.medication)}${d.dose_mg != null ? ` ${fmtNum(d.dose_mg, 2)} mg` : ""}
+    <span class="small muted">· ${d.kind === "dispensed" ? `supply to use at home${d.days_supply ? ` (${d.days_supply} days)` : ""}` : "given at the clinic"}</span></li>`)}</ul>`;
+}
+
 clientRouter.get("/", requirePortal, (req, res) => {
+  const db = req.db;
   const { patient: p } = req.portal;
-  const appts = upcomingAppts(req.db, p.id);
-  const unread = req.db.prepare("SELECT COUNT(*) AS n FROM portal_messages WHERE patient_id = ? AND from_patient = 0 AND read_at IS NULL").get(p.id).n;
+  const appts = upcomingAppts(db, p.id);
+  const unread = db.prepare("SELECT COUNT(*) AS n FROM portal_messages WHERE patient_id = ? AND from_patient = 0 AND read_at IS NULL").get(p.id).n;
+  const threads = threadsFor(db, p.id).slice(0, 3);
+  const trt = require("./trt");
+  const prog = trt.program(db, p.id);
+  const doses = dosesFor(db, p.id);
+  const due = trt.nextDoseDue(prog, trt.lastDose(db, p.id));
+  const labs = labsFor(db, p.id);
+  const meds = db.prepare("SELECT name, dose, frequency FROM medications WHERE patient_id = ? AND active = 1 ORDER BY name COLLATE NOCASE").all(p.id);
   audit(sys(req), "portal_view", "portal", null, p.id, "home");
   res.send(layout(req, { title: "Home", active: "", body: html`
     <h1>Hello, ${firstName(p)}</h1>
     ${unread ? html`<div class="alert alert--info" role="status">You have ${unread} new message${unread === 1 ? "" : "s"}. <a href="/portal/messages">Read ${unread === 1 ? "it" : "them"}</a></div>` : ""}
-    <section class="card">
-      <div class="card__head"><h2>Next appointment</h2><a class="small" href="/portal/appointments">All appointments</a></div>
-      ${appts.length ? html`<ul class="list-plain">${apptLine(req, appts[0])}</ul>` : html`<p class="muted">No upcoming appointments. <a href="/portal/messages/new?topic=appointment">Ask for one</a></p>`}
-    </section>
+    <div class="grid grid--2">
+      <section class="card" id="next-dose">
+        <h2>Next injection</h2>
+        ${due ? html`<p class="portal__big"><strong>${fmtDate(due)}</strong>${due < today() ? html` <span class="muted">(past due: please contact us if you've missed it)</span>` : due === today() ? html` <span class="muted">(today)</span>` : ""}</p>`
+          : html`<p class="muted">${prog && prog.status === "active" ? "We'll let you know when your next dose is due." : "No injections scheduled."}</p>`}
+      </section>
+      <section class="card">
+        <div class="card__head"><h2>Next appointment</h2><a class="small" href="/portal/appointments">All appointments</a></div>
+        ${appts.length ? html`<ul class="list-plain">${apptLine(req, appts[0])}</ul>` : html`<p class="muted">No upcoming appointments. <a href="/portal/messages/new?topic=appointment">Ask for one</a></p>`}
+      </section>
+    </div>
+    <section class="card" id="doses"><h2>Dose history</h2>${dosesList(doses)}</section>
+    <section class="card" id="labs"><div class="card__head"><h2>Lab results</h2><a class="small" href="/portal/record">My record</a></div>${labsTable(labs)}</section>
+    <div class="grid grid--2">
+      <section class="card"><div class="card__head"><h2>Messages</h2><a class="small" href="/portal/messages/new">New message</a></div>
+        ${threads.length ? html`<ul class="list-plain">${threads.map((t) => html`<li><a href="/portal/messages/${t.thread_id}">${t.subject}</a> <span class="small muted">${fmtTimestamp(t.last_at)}</span>${t.unread_by_patient ? html` <span class="badge badge--info">New reply</span>` : ""}</li>`)}</ul>` : html`<p class="muted">No messages yet.</p>`}</section>
+      <section class="card" id="meds"><h2>Medications</h2>
+        ${meds.length ? html`<ul class="list-plain">${meds.map((m) => html`<li><strong>${m.name}</strong>${m.dose ? ` ${m.dose}` : ""}${m.frequency ? html` <span class="small muted">· ${m.frequency}</span>` : ""}</li>`)}</ul>` : html`<p class="muted">No medications on file.</p>`}</section>
+    </div>
     <div class="portal__tiles">
       <a class="tile" href="/portal/messages/new"><span class="tile__label">Send a message to your care team</span></a>
-      <a class="tile" href="/portal/record"><span class="tile__label">See your medications, results and visit notes</span></a>
+      <a class="tile" href="/portal/record"><span class="tile__label">See your record and visit notes</span></a>
       <a class="tile" href="/portal/record/download"><span class="tile__label">Download your health record</span></a>
     </div>` }));
 });
@@ -381,7 +434,7 @@ const threadMessages = (db, pid, threadId) => db.prepare(`SELECT m.*, u.name AS 
 
 /*
  * Message topics. There is no topic column, so the topic label leads the thread's subject ("Medication or refill
- * question: …", or just the label when the client left the subject blank); topicOf() reads it back for replies.
+ * question: …", or just the label when the patient left the subject blank); topicOf() reads it back for replies.
  */
 const FRONTDESK_TOPICS = ["appointment", "cancel", "billing", "records", "technical"];
 function topicOf(subject) {
@@ -391,8 +444,8 @@ function topicOf(subject) {
 }
 
 /**
- * Who hears about a new client message (email body is PHI-free: no name, topic or text).
- *   medication             -> the client's prescribers (prescriptions on file, still able to prescribe) + primary clinician
+ * Who hears about a new patient message (email body is PHI-free: no name, topic or text).
+ *   medication             -> the patient's prescribers (prescriptions on file, still able to prescribe) + primary clinician
  *   appointment / cancel / billing / records / technical -> active front desk staff + primary clinician
  *   anything else          -> primary clinician
  * With no primary clinician, administrators are added (as before). Staff who turned off email (digest_email = 0) are skipped.
@@ -413,8 +466,8 @@ function notifyStaff(req, p, topic = null) {
   if (!cfg.enabled) return;
   const to = staffRecipients(req.db, p, topic);
   const link = `${publicBase(req)}/ehr/messages`;
-  for (const u of to) mailer.sendMail({ to: u.email, subject: "New patient portal message", text: `A client sent a new message in the patient portal.\n\nRead it in ChartReady: ${link}`,
-    html: `<p>A client sent a new message in the patient portal.</p><p><a href="${escHtml(link)}">Read it in ChartReady</a></p>` }).catch((e) => console.error("[portal] staff notice failed:", e.message));
+  for (const u of to) mailer.sendMail({ to: u.email, subject: "New patient portal message", text: `A patient sent a new message in the patient portal.\n\nRead it in ChartReady: ${link}`,
+    html: `<p>A patient sent a new message in the patient portal.</p><p><a href="${escHtml(link)}">Read it in ChartReady</a></p>` }).catch((e) => console.error("[portal] staff notice failed:", e.message));
 }
 
 clientRouter.get("/messages", requirePortal, (req, res) => {
@@ -435,7 +488,7 @@ clientRouter.get("/messages/new", requirePortal, (req, res) => {
   const topic = O.inList(O.PORTAL_TOPICS, req.query.topic) ? String(req.query.topic) : "";
   res.send(layout(req, { title: "New message", active: "/messages", body: html`
     <h1>New message</h1>
-    <div class="alert alert--warn" role="note">Not for emergencies. If you're in danger or thinking about harming yourself, call 911 or call or text 988 now.</div>
+    <div class="alert alert--warn" role="note">Not for emergencies. If you have chest pain, trouble breathing, or think you're having an emergency, call 911 now.</div>
     <form class="card stack" method="post" action="/portal/messages">${csrf(req)}
       <label for="topic">Topic ${O.choice({ name: "topic", list: O.PORTAL_TOPICS, value: topic, required: true, placeholder: "What is this about?" })}</label>
       <label>Subject <span class="hint">(optional)</span><input name="subject" maxlength="80" value=""></label>
@@ -515,44 +568,41 @@ clientRouter.post("/messages/:id/reply", requirePortal, (req, res) => {
 });
 
 /* My record */
-const SHOWN_NOTE = (n) => !["psychotherapy", "roi"].includes(n.type);
+/** The notes a patient may read: signed only, and only while the clinic shows visit notes in the portal. */
+const portalNote = (db, pid, id) => (portalNotesOn(db) ? db.prepare("SELECT * FROM notes WHERE id = ? AND patient_id = ? AND status = 'signed' AND signed_at IS NOT NULL").get(id, pid) || null : null);
+const noteLabel = (n) => { const { TYPES } = require("./notes"); return TYPES && TYPES[n.type] ? TYPES[n.type].label : humanize(n.type); };
 clientRouter.get("/record", requirePortal, (req, res) => {
   const db = req.db;
   const { patient: p } = req.portal;
   const allergies = db.prepare("SELECT * FROM allergies WHERE patient_id = ? AND active = 1 ORDER BY substance").all(p.id);
   const meds = db.prepare("SELECT * FROM medications WHERE patient_id = ? AND active = 1 ORDER BY name COLLATE NOCASE").all(p.id);
   const dx = db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND status = 'active' ORDER BY is_primary DESC, id").all(p.id);
-  let labs = [];
-  try { labs = db.prepare("SELECT * FROM trt_labs WHERE patient_id = ? ORDER BY drawn_on DESC LIMIT 6").all(p.id); } catch { labs = []; }
-  const notes = portalNotesOn(db) ? db.prepare("SELECT id, type, service_date, signed_at, author_id FROM notes WHERE patient_id = ? AND status = 'signed' ORDER BY COALESCE(service_date, signed_at) DESC, id DESC LIMIT 60").all(p.id).filter(SHOWN_NOTE) : [];
-  const { TYPES: NOTE_TYPES } = require("./notes");
-  const LAB = [["total_t", "Testosterone", "ng/dL"], ["hematocrit", "Hematocrit", "%"], ["psa", "PSA", "ng/mL"], ["estradiol", "Estradiol", "pg/mL"]];
+  const labs = labsFor(db, p.id);
+  const doses = dosesFor(db, p.id, 30);
+  const notes = portalNotesOn(db) ? db.prepare("SELECT id, type, service_date, signed_at, author_id FROM notes WHERE patient_id = ? AND status = 'signed' AND signed_at IS NOT NULL ORDER BY COALESCE(service_date, signed_at) DESC, id DESC LIMIT 60").all(p.id) : [];
   audit(sys(req), "portal_view", "portal", null, p.id, "record");
   res.send(layout(req, { title: "My record", active: "/record", body: html`
     <div class="page-head"><h1>My record</h1><div class="row"><a class="btn btn--sm" href="/portal/record/download">Download (FHIR)</a><button class="btn btn--sm btn--ghost" type="button" data-print>Print</button></div></div>
     <section class="card"><h2>Allergies</h2>${allergies.length ? html`<ul class="list-plain">${allergies.map((a) => html`<li><strong>${a.substance}</strong>${a.reaction ? html` · ${a.reaction}` : ""}${a.severity ? html` <span class="badge">${a.severity}</span>` : ""}</li>`)}</ul>` : html`<p class="muted">No known allergies on file.</p>`}</section>
     <section class="card"><h2>Medications</h2>${meds.length ? html`<ul class="list-plain">${meds.map((m) => html`<li><strong>${m.name}</strong>${m.dose ? ` ${m.dose}` : ""}${m.frequency ? html`<br><span class="muted">${m.frequency}</span>` : ""}${m.prescriber ? html`<br><span class="small muted">Prescribed by ${m.prescriber}</span>` : ""}</li>`)}</ul>` : html`<p class="muted">No medications on file.</p>`}</section>
     <section class="card"><h2>Health concerns</h2>${dx.length ? html`<ul class="list-plain">${dx.map((d) => html`<li>${d.description} <span class="small muted">(${d.icd10_code})</span></li>`)}</ul>` : html`<p class="muted">None on file.</p>`}</section>
-    <section class="card"><h2>Results</h2>
-      ${labs.length ? html`<div class="table-wrap"><table class="table"><thead><tr><th>Lab date</th>${LAB.map(([, l, u]) => html`<th class="num">${l} <span class="small muted">${u}</span></th>`)}</tr></thead>
-        <tbody>${labs.map((l) => html`<tr><td>${fmtDate(l.drawn_on)}</td>${LAB.map(([k]) => html`<td class="num">${l[k] ?? "—"}</td>`)}</tr>`)}</tbody></table></div>` : ""}
-      ${!labs.length ? html`<p class="muted">No results yet.</p>` : ""}</section>
-    ${portalNotesOn(db) ? html`<section class="card"><h2>Visit notes</h2>${notes.length ? html`<ul class="list-plain">${notes.map((n) => html`<li><a href="/portal/record/notes/${n.id}">${NOTE_TYPES[n.type] ? NOTE_TYPES[n.type].label : humanize(n.type)}</a> <span class="small muted">${fmtDate(n.service_date || n.signed_at.slice(0, 10))}</span></li>`)}</ul>` : html`<p class="muted">No signed visit notes yet.</p>`}</section>` : ""}
+    <section class="card"><h2>Lab results</h2>${labsTable(labs)}</section>
+    <section class="card"><h2>Dose history</h2>${dosesList(doses)}</section>
+    ${portalNotesOn(db) ? html`<section class="card"><h2>Visit notes</h2>${notes.length ? html`<ul class="list-plain">${notes.map((n) => html`<li><a href="/portal/record/notes/${n.id}">${noteLabel(n)}</a> <span class="small muted">${fmtDate(n.service_date || n.signed_at.slice(0, 10))}</span></li>`)}</ul>` : html`<p class="muted">No signed visit notes yet.</p>`}</section>` : ""}
     <p class="small muted">If something here looks wrong, <a href="/portal/messages/new">send us a message</a>. You have the right to ask us to correct your record.</p>` }));
 });
 
 clientRouter.get("/record/notes/:id", requirePortal, (req, res) => {
   const { patient: p } = req.portal;
-  const n = portalNotesOn(req.db) ? req.db.prepare("SELECT * FROM notes WHERE id = ? AND patient_id = ? AND status = 'signed'").get(Number(req.params.id) || -1, p.id) : null;
-  if (!n || !SHOWN_NOTE(n)) return res.status(404).send(layout(req, { title: "Not found", body: html`<h1>Note not found</h1><p><a href="/portal/record">Back to my record</a></p>` }));
+  const n = portalNote(req.db, p.id, Number(req.params.id) || -1);
+  if (!n) return res.status(404).send(layout(req, { title: "Not found", body: html`<h1>Note not found</h1><p><a href="/portal/record">Back to my record</a></p>` }));
   const { noteSections } = require("./records");
-  const { TYPES: NOTE_TYPES } = require("./notes");
   const author = req.db.prepare("SELECT name, credentials FROM users WHERE id = ?").get(n.signed_by || n.author_id);
   const addenda = req.db.prepare("SELECT content, created_at FROM note_addenda WHERE note_id = ? ORDER BY id").all(n.id);
   audit(sys(req), "portal_view", "note", n.id, p.id);
   res.send(layout(req, { title: "Visit note", active: "/record", body: html`
     <p><a href="/portal/record">← My record</a></p>
-    <article class="card stack"><h1>${NOTE_TYPES[n.type] ? NOTE_TYPES[n.type].label : humanize(n.type)}</h1>
+    <article class="card stack"><h1>${noteLabel(n)}</h1>
       <p class="muted">${fmtDate(n.service_date || n.signed_at.slice(0, 10))}${author ? ` · ${author.name}${author.credentials ? `, ${author.credentials}` : ""}` : ""}</p>
       <dl class="portal__note">${noteSections(n).map((s) => html`<dt>${s.label}</dt><dd>${s.value}</dd>`)}</dl>
       ${addenda.map((a) => html`<div class="alert alert--info"><strong>Addendum, ${fmtTimestamp(a.created_at)}:</strong> ${a.content}</div>`)}
@@ -565,7 +615,7 @@ clientRouter.get("/record/download", requirePortal, (req, res) => {
   const resources = [R.patientResource(p)];
   for (const type of R.COMPARTMENT) {
     if (type === "DocumentReference" && !portalNotesOn(req.db)) continue;
-    resources.push(...R.loadForPatient(req.db, type, p.id, { part2: true })); // the client's own record, including Part 2 data
+    resources.push(...R.loadForPatient(req.db, type, p.id, { part2: true })); // the patient's own record, unfiltered
   }
   resources.push(...R.referencedSupport(req.db, resources), R.organizationResource(getClinic(req.db)));
   audit(sys(req), "portal_download", "portal", null, p.id, `${resources.length} resources`);
@@ -643,7 +693,7 @@ clientRouter.post("/account/password", requirePortal, (req, res) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* SMART on FHIR: a client connects a health app to their own record   */
+/* SMART on FHIR: a patient connects a health app to their own record  */
 /* ------------------------------------------------------------------ */
 
 function smartCheck(req, q) {
@@ -652,7 +702,7 @@ function smartCheck(req, q) {
   if (a.fatal || a.redirectError) return a;
   a.scopes = a.scopes.filter((s) => s.startsWith("patient/") || ["openid", "fhirUser", "launch/patient"].includes(s));
   if (!a.scopes.some((s) => s.startsWith("patient/"))) {
-    return { redirectError: `${a.redirect}${a.redirect.includes("?") ? "&" : "?"}${new URLSearchParams({ error: "invalid_scope", error_description: "Clients can only share their own record (patient/ scopes).", state: a.state })}` };
+    return { redirectError: `${a.redirect}${a.redirect.includes("?") ? "&" : "?"}${new URLSearchParams({ error: "invalid_scope", error_description: "Patients can only share their own record (patient/ scopes).", state: a.state })}` };
   }
   if (!a.scopes.includes("launch/patient")) a.scopes.push("launch/patient");
   return a;
@@ -669,7 +719,7 @@ clientRouter.get("/smart/authorize", requirePortal, (req, res) => {
     <section class="card portal__narrow stack">
       <h1>Connect ${a.client.name}?</h1>
       <p><strong>${a.client.name}</strong> wants to read your health record from ${getClinic(req.db).name}. It can read, not change, your information.</p>
-      <ul class="list"><li>Your demographics, appointments, health concerns, allergies, medications, results, treatment plan goals and visit notes</li><li>Your name, so the app knows who you are</li></ul>
+      <ul class="list"><li>Your demographics, appointments, health concerns, allergies, medications, results and visit notes</li><li>Your name, so the app knows who you are</li></ul>
       <p class="small muted">Only connect apps you trust. The app's own privacy policy, not HIPAA, decides what it does with your information. Access lasts one hour; you can disconnect it under Account.</p>
       <form method="post" action="/portal/smart/authorize" class="row">${csrf(req)}
         ${hidden("client_id", a.client.client_id)}${hidden("redirect_uri", a.redirect)}${hidden("scope", a.scopes.join(" "))}${hidden("state", a.state)}
@@ -706,7 +756,7 @@ function smartEntry(req, res) {
     <section class="card portal__narrow stack">
       <h1>Sign in to connect an app</h1>
       <p>An app is asking to read records from ${getClinic(req.db).name}. Who are you?</p>
-      <a class="btn btn--primary" href="/portal/login?next=${encodeURIComponent(`/portal/smart/authorize${qs}`)}">I'm a client (patient portal)</a>
+      <a class="btn btn--primary" href="/portal/login?next=${encodeURIComponent(`/portal/smart/authorize${qs}`)}">I'm a patient (patient portal)</a>
       <a class="btn" href="/ehr/login?next=${encodeURIComponent(req.originalUrl)}">I'm on the clinic's staff</a>
     </section>` }));
 }
@@ -737,14 +787,14 @@ function portalTab(req, res, patient, { inviteLink = null } = {}, status = 200) 
   res.status(status).send(chartPage(req, patient, "portal", html`
     <section class="card" aria-labelledby="pt-access">
       <div class="card__head"><h2 id="pt-access">Portal access</h2>${acct ? html`<span class="badge badge--${acct.active ? "good" : "muted"}">${acct.active ? "Active" : "Turned off"}</span>` : html`<span class="badge">Not set up</span>`}</div>
-      ${acct ? html`<p>Signs in as <strong>${acct.email}</strong>${acct.last_login_at ? html` · last signed in ${fmtTimestamp(acct.last_login_at)}` : " · hasn't signed in yet"}.</p>` : html`<p class="muted">This client doesn't have a portal account yet.</p>`}
+      ${acct ? html`<p>Signs in as <strong>${acct.email}</strong>${acct.last_login_at ? html` · last signed in ${fmtTimestamp(acct.last_login_at)}` : " · hasn't signed in yet"}.</p>` : html`<p class="muted">This patient doesn't have a portal account yet.</p>`}
       ${pending && !inviteLink ? html`<p class="small muted">An invitation sent ${fmtTimestamp(pending.created_at)} is still open until ${fmtTimestamp(pending.expires_at)}.</p>` : ""}
-      ${minor ? html`<div class="alert alert--warn" role="note">This client is under 18. Parent or guardian (proxy) access isn't supported yet, so an invitation goes to the client. Check your state's rules on minors' records first.</div>` : ""}
+      ${minor ? html`<div class="alert alert--warn" role="note">This patient is under 18. Parent or guardian (proxy) access isn't supported yet, so an invitation goes to the patient. Check your state's rules on minors' records first.</div>` : ""}
       ${inviteLink ? html`
         <div class="portal-invite">
           <div><p><strong>Invitation link</strong> (works for ${INVITE_DAYS} days, once):</p>
             <p><input class="mono" type="text" readonly value="${inviteLink}" aria-label="Invitation link"> <button class="btn btn--sm" type="button" data-copy="${inviteLink}">Copy</button></p>
-            <p class="small muted">The client confirms their date of birth when they open it. Give it to them in person, or send it:</p>
+            <p class="small muted">The patient confirms their date of birth when they open it. Give it to them in person, or send it:</p>
             <form method="post" action="${base}/portal/invite/send" class="row">${raw(`<input type="hidden" name="_csrf" value="${req.session.csrf_token}">`)}
               <input type="hidden" name="link" value="${inviteLink}">
               ${mailOn && patient.email ? html`<button class="btn btn--sm" name="via" value="email" type="submit">Email to ${patient.email}</button>` : ""}
@@ -766,11 +816,11 @@ function portalTab(req, res, patient, { inviteLink = null } = {}, status = 200) 
           ${canMessage(u) && msgs.length ? html`
             <form method="post" action="${base}/portal/messages" class="stack">${raw(`<input type="hidden" name="_csrf" value="${req.session.csrf_token}">`)}<input type="hidden" name="thread_id" value="${openThread}">
               <label>Reply <textarea name="body" rows="4" maxlength="4000" required></textarea></label>
-              <p class="small muted">The client sees your name and credentials. They're notified by email without the message text.</p>
+              <p class="small muted">The patient sees your name and credentials. They're notified by email without the message text.</p>
               <div class="row"><button class="btn btn--primary btn--sm" type="submit">Send reply</button></div></form>
             ${msgs.some((m) => m.from_patient && !m.handled_at) ? html`<form method="post" action="/ehr/portal-messages/${openThread}/handled">${raw(`<input type="hidden" name="_csrf" value="${req.session.csrf_token}">`)}<button class="btn btn--sm btn--ghost" type="submit">Mark handled without replying</button></form>` : ""}` : ""}
         </div></div>` : html`<p class="muted">No messages.</p>`}
-      ${canMessage(u) && acct ? html`<details class="loc-action"><summary class="btn btn--sm">New message to the client</summary>
+      ${canMessage(u) && acct ? html`<details class="loc-action"><summary class="btn btn--sm">New message to the patient</summary>
         <form method="post" action="${base}/portal/messages" class="stack">${raw(`<input type="hidden" name="_csrf" value="${req.session.csrf_token}">`)}
           <label for="template">Template <span class="hint">(optional, fills a blank subject)</span> ${O.choice({ name: "template", list: O.STAFF_MESSAGE_TEMPLATES, placeholder: "No template" })}</label>
           <label>Subject <span class="hint">(or choose a template)</span><input name="subject" maxlength="120"></label>
@@ -834,7 +884,7 @@ router.post("/patients/:id/portal/access", requirePerm("patients:write"), (req, 
       req.db.prepare("UPDATE portal_tokens SET used_at = datetime('now') WHERE patient_id = ? AND used_at IS NULL").run(p.id);
     }
     audit(req, "update", "portal_account", acct.id, p.id, on ? "enabled" : "disabled");
-    req.flash("success", on ? "Portal access turned back on." : "Portal access turned off. The client was signed out.");
+    req.flash("success", on ? "Portal access turned back on." : "Portal access turned off. The patient was signed out.");
   }
   res.redirect(`/ehr/patients/${p.id}/portal`);
 });
@@ -856,15 +906,15 @@ router.post("/patients/:id/portal/messages", requirePerm("patients:write"), (req
   if (!threadId) { threadId = id; req.db.prepare("UPDATE portal_messages SET thread_id = ? WHERE id = ?").run(id, id); }
   req.db.prepare("UPDATE portal_messages SET handled_at = datetime('now'), handled_by = ? WHERE patient_id = ? AND thread_id = ? AND from_patient = 1 AND handled_at IS NULL").run(req.user.id, p.id, threadId);
   audit(req, "create", "portal_message", id, p.id);
-  // Notify the client without the message text.
+  // Notify the patient without the message text.
   const acct = req.db.prepare("SELECT email FROM portal_accounts WHERE patient_id = ? AND active = 1").get(p.id);
   if (acct && mailer.mailConfig().enabled) {
     const c = getClinic(req.db);
     const link = `${publicBase(req)}/portal/messages`;
     mailer.sendMail({ to: acct.email, subject: `New message from ${c.name}`, text: `You have a new message in the ${c.name} patient portal.\n\nSign in to read it: ${link}`,
-      html: `<p>You have a new message in the ${escHtml(c.name)} patient portal.</p><p><a href="${escHtml(link)}">Sign in to read it</a></p>` }).catch((e) => console.error("[portal] client notice failed:", e.message));
+      html: `<p>You have a new message in the ${escHtml(c.name)} patient portal.</p><p><a href="${escHtml(link)}">Sign in to read it</a></p>` }).catch((e) => console.error("[portal] patient notice failed:", e.message));
   }
-  req.flash("success", "Message sent to the client.");
+  req.flash("success", "Message sent to the patient.");
   res.redirect(`/ehr/patients/${p.id}/portal?thread=${threadId}`);
 });
 
@@ -888,15 +938,15 @@ router.get("/messages", requirePerm("patients:write"), (req, res) => {
     GROUP BY m.thread_id ORDER BY waiting > 0 DESC, last_at DESC LIMIT 300`).all(...(mine ? [req.user.id] : []));
   audit(req, "view", "portal_message", null, null, `inbox ${rows.length}`);
   res.send(page(req, { title: "Messages", active: "messages", body: html`
-    <div class="page-head"><div><h1>Messages</h1><p>Conversations with clients through the patient portal.</p></div>
-      <div class="row"><a class="btn btn--sm ${mine ? "btn--primary" : ""}" href="/ehr/messages">My clients</a><a class="btn btn--sm ${mine ? "" : "btn--primary"}" href="/ehr/messages?who=all">Everyone</a></div></div>
+    <div class="page-head"><div><h1>Messages</h1><p>Conversations with patients through the patient portal.</p></div>
+      <div class="row"><a class="btn btn--sm ${mine ? "btn--primary" : ""}" href="/ehr/messages">My patients</a><a class="btn btn--sm ${mine ? "" : "btn--primary"}" href="/ehr/messages?who=all">Everyone</a></div></div>
     <section class="card">${rows.length ? html`<div class="table-wrap"><table class="table">
-      <thead><tr><th>Client</th><th>Subject</th><th>Last message</th><th></th></tr></thead>
+      <thead><tr><th>Patient</th><th>Subject</th><th>Last message</th><th></th></tr></thead>
       <tbody>${rows.map((r) => html`<tr>
         <td><a href="/ehr/patients/${r.patient_id}/portal?thread=${r.thread_id}">${patientName(r)}</a><br><span class="small muted">MRN ${r.mrn}</span></td>
         <td>${r.subject}</td><td class="small">${fmtTimestamp(r.last_at)}</td>
         <td>${r.waiting ? html`<span class="badge badge--warn">Needs reply</span>` : html`<span class="badge badge--good">Handled</span>`}</td></tr>`)}</tbody></table></div>`
-      : html`<p class="muted">No portal messages in the last 90 days.${mine ? " (Showing your clients and clients without a primary clinician.)" : ""}</p>`}</section>` }));
+      : html`<p class="muted">No portal messages in the last 90 days.${mine ? " (Showing your patients and patients without a primary clinician.)" : ""}</p>`}</section>` }));
 });
 
 module.exports = { clientRouter, router, smartEntry, unreadCount, resetPortalRateLimit };

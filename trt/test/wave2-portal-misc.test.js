@@ -1,6 +1,6 @@
 "use strict";
 // Wave 2 dropdowns: portal appointment preferences, staff message templates, records "Released to", picture kinds,
-// note-scanner quick picks, and the website form's insurance and main-concern menus.
+// note-scanner quick picks, and the website form's insurance and main-reason menus.
 const { test, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -175,9 +175,9 @@ test("scan: quick-pick checkboxes are prepended to the context sent for review",
 
 beforeEach(() => requests.__resetRateLimit());
 const valid = (extra = {}) => ({
-  first_name: "Riley", last_name: "Wave", date_of_birth: "1991-02-03", phone: "(555) 010-4002", email: "riley.wave@example.com",
-  contact_method: "phone", voicemail_ok: "yes", care_for: "myself", service: "individual-therapy", visit_preference: "telehealth",
-  insurance_provider: "Mercy Care", referral_source: "search", reason: "Hoping to start soon.", consent: "yes", website: "", ...extra,
+  first_name: "Riley", last_name: "Wave", date_of_birth: "1971-02-03", phone: "(555) 010-4002", email: "riley.wave@example.com",
+  contact_method: "phone", voicemail_ok: "yes", service: "low-t-symptoms", preferred_time: "weekday-evening",
+  insurance_provider: "Aetna", how_heard: "search", reason: "Tired all the time.", consent: "yes", website: "", ...extra,
 });
 const latest = () => t.db.prepare("SELECT * FROM appointment_requests ORDER BY id DESC").get();
 
@@ -190,33 +190,32 @@ test("contact.html: insurance is a payer dropdown with Not sure / Other; main co
   for (const v of ["Not sure", "Other", ...O.MAIN_CONCERNS]) assert.ok(page.includes(`<option value="${v}">`), v);
 });
 
-test("website request: insurance (listed / Other typed) and main concern are stored and shown to staff", async () => {
-  let r = await t.client().post("/api/appointment-requests", valid({ main_concern: "Trauma / PTSD" }), { json: true });
+test("website request: insurance (listed / Other typed) and main reason are stored and shown to staff", async () => {
+  let r = await t.client().post("/api/appointment-requests", valid({ service: "on-trt-transfer" }), { json: true });
   assert.equal(r.status, 201, r.text);
   let row = latest();
-  assert.equal(row.insurance, "Mercy Care");
-  assert.equal(row.reason, "Hoping to start soon.\n\nMain concern: Trauma / PTSD");
+  assert.equal(row.insurance, "Aetna");
+  assert.equal(row.service, "on_trt_transfer");
+  assert.equal(row.reason, "Tired all the time.");
+  const withReason = row.id;
 
-  r = await t.client().post("/api/appointment-requests", valid({ insurance_provider: "Other", insurance_other: "Small Town Health Co-op", reason: "", main_concern: "ADHD / focus" }), { json: true });
+  r = await t.client().post("/api/appointment-requests", valid({ insurance_provider: "Other", insurance_other: "Small Town Health Co-op", reason: "" }), { json: true });
   assert.equal(r.status, 201);
-  row = latest();
-  assert.equal(row.insurance, "Small Town Health Co-op");
-  assert.equal(row.reason, "Main concern: ADHD / focus");
-
+  assert.equal(latest().insurance, "Small Town Health Co-op");
   r = await t.client().post("/api/appointment-requests", valid({ insurance_provider: "Other", insurance_other: "" }), { json: true });
   assert.equal(latest().insurance, "Other");
   r = await t.client().post("/api/appointment-requests", valid({ insurance_provider: "Not sure" }), { json: true });
   assert.equal(latest().insurance, "Not sure");
 
-  r = await t.client().post("/api/appointment-requests", valid({ main_concern: "Aliens" }), { json: true });
+  r = await t.client().post("/api/appointment-requests", valid({ service: "trauma" }), { json: true });
   assert.equal(r.status, 400);
-  assert.ok(JSON.parse(r.text).fields.main_concern);
+  assert.ok(JSON.parse(r.text).fields.service);
 
   const fd = await t.login("frontdesk");
-  const withConcern = t.db.prepare("SELECT id FROM appointment_requests WHERE reason LIKE '%Trauma / PTSD'").get().id;
-  const view = await fd.get(`/ehr/requests/${withConcern}`);
+  const view = await fd.get(`/ehr/requests/${withReason}`);
   assert.equal(view.status, 200);
-  assert.match(view.text, /Main concern<\/th><td>Trauma \/ PTSD/);
-  assert.match(view.text, /Insurance<\/th><td>Mercy Care/);
-  assert.match(view.text, /<div class="prewrap">Hoping to start soon.<\/div>/);
+  assert.match(view.text, /Main reason<\/th><td>Already on TRT and want to transfer care/);
+  assert.match(view.text, /Insurance<\/th><td>Aetna/);
+  assert.match(view.text, /<div class="prewrap">Tired all the time.<\/div>/);
+  assert.doesNotMatch(view.text, /therapy|Main concern/i);
 });
