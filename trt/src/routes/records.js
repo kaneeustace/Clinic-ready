@@ -14,16 +14,15 @@
  *   - Disclosure log + accounting: clinical:read, plus billing staff (billing:write) read-only, since billing staff
  *     release information to payers and must be able to see what has gone out.
  *   - Recording a disclosure: admin or clinical:write. Front desk (patients:write only) may NOT record disclosures:
- *     validating an authorization requires reading the ROI consent (clinical content) and front desk has no
- *     clinical:read. Releases handled at the front desk are logged by a clinician or the privacy officer (admin).
+ *     confirming what was released requires reading clinical content, and front desk has no clinical:read.
+ *     Releases handled at the front desk are logged by a clinician or the privacy officer (admin).
  *   - Billing: read-only (no recording, no record copy).
  *
  * Content rules for the record copy:
- *   - Psychotherapy notes are ALWAYS excluded (164.524(a)(1)(i) excludes them from the right of access), regardless
- *     of who generates the copy. Draft notes and draft treatment plans are excluded (not part of the record until
- *     signed). Both exclusions are stated in the output.
- *   - If any included content is substance use disorder related (SUD / co-occurring plans, ASAM notes, ROI consents
- *     covering SUD records, F10-F19 diagnoses) the 42 CFR Part 2 notice is added.
+ *   - Draft notes are excluded (not part of the record until signed); signed notes and their addenda are included.
+ *     The exclusion is stated in the output.
+ *   - A disclosure based on the patient's authorization needs a signed authorization on file that has not expired
+ *     on the disclosure date; its expiration date is recorded with the disclosure.
  *   - Generating the copy is audited as 'export' (sections/format only, no PHI). It is logged as a disclosure
  *     (basis 'patient_request') only when the user marks it as released to the patient; internal prints are not
  *     disclosures.
@@ -34,6 +33,7 @@ const { can } = require("../permissions");
 const { audit } = require("../audit");
 const O = require("../options");
 const { TYPES } = require("./notes");
+const NT = require("../note-types");
 const {
   html, raw, page, chartPage, notFound, csrfField, select, getPatient, patientName,
   today, fmtDate, fmtDateTime, fmtTimestamp, money, humanize,
@@ -55,7 +55,7 @@ const SECTIONS = [
 const SECTION_KEYS = SECTIONS.map((s) => s.key);
 
 const BASES = [
-  { value: "authorization", label: "Patient authorization (signed ROI consent)" },
+  { value: "authorization", label: "Patient authorization (signed)" },
   { value: "patient_request", label: "Patient request / right of access" },
   { value: "required_by_law", label: "Required by law" },
   { value: "public_health", label: "Public health activity" },
@@ -72,24 +72,13 @@ const BASIS_LABEL = Object.fromEntries(BASES.map((b) => [b.value, b.label]));
 const NOT_ACCOUNTABLE = ["treatment", "payment", "operations", "patient_request", "authorization"];
 const METHODS = ["", "fax", "mail", "portal", "secure_email", "in_person", "phone", "other"];
 
-const PART2_NOTICE = "42 CFR Part 2 notice: this record contains substance use disorder treatment information protected by " +
-  "federal confidentiality rules (42 CFR Part 2). Federal law prohibits further use or disclosure of this information except " +
-  "as permitted by the patient's written consent or as otherwise allowed by 42 CFR Part 2.";
-/** Notice that must accompany each disclosure of Part 2 records (42 CFR 2.32). */
-const PART2_REDISCLOSURE = "42 CFR part 2 prohibits unauthorized use or disclosure of these records. This information has been " +
-  "disclosed from records protected by federal confidentiality rules (42 CFR Part 2); it may not be further used or disclosed " +
-  "except as expressly permitted by the written consent of the person to whom it pertains or as otherwise permitted by 42 CFR Part 2.";
-const EXCLUSION_STATEMENT = "Not included: psychotherapy notes (process notes kept separately by the treating clinician, which " +
-  "are excluded from the right of access under 45 CFR 164.524(a)(1)(i)), and draft or unsigned documentation that is not part " +
-  "of the designated record set.";
+const EXCLUSION_STATEMENT = "Not included: draft or unsigned documentation, which is not part of the designated record set until it is signed.";
 
 const MAX = 2000;
 const str = (v, max = MAX) => (Array.isArray(v) ? String(v[0] ?? "") : String(v ?? "")).trim().slice(0, max);
 const arr = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v === "" ? [] : [v]).map(String);
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + "T12:00:00Z"));
 const empty = (v) => v === undefined || v === null || String(v).trim() === "";
-const parseJson = (s, fallback) => { try { return JSON.parse(s) ?? fallback; } catch { return fallback; } };
-const isSudCode = (code) => /^F1\d/i.test(String(code || "").trim());
 
 const canViewDisclosures = (u) => can(u, "clinical:read") || can(u, "billing:write");
 const canRecordDisclosure = (u) => can(u, "admin") || can(u, "clinical:write");
@@ -111,56 +100,8 @@ function checkPassword(db, userId, password) {
 /* Designated record set builder                                      */
 /* ------------------------------------------------------------------ */
 
-/** Render a note's content as [{label, value}] using the note type's field definitions. */
-function noteSections(note) {
-  const c = parseJson(note.content || "{}", {});
-  const t = TYPES[note.type];
-  if (!t) return Object.entries(c).filter(([, v]) => !empty(v)).map(([k, v]) => ({ label: humanize(k), value: String(v) }));
-  const fields = t.formats[note.format] || t.formats[Object.keys(t.formats)[0]];
-  const ed = c.asam_edition === "4" ? "4" : "3";
-  const out = [];
-  const push = (label, value) => { if (!empty(value)) out.push({ label, value: String(value) }); };
-  for (const f of fields) {
-    switch (f.kind) {
-      case "textarea": case "text": push(f.label, c[f.key]); break;
-      case "date": push(f.label, c[f.key] ? fmtDate(c[f.key]) : ""); break;
-      case "select": {
-        const o = (f.options || []).find((x) => x.value === c[f.key] && x.value !== "");
-        push(f.label, o ? o.label : c[f.key]);
-        break;
-      }
-      case "edition": push(f.label, c.asam_edition ? `${c.asam_edition === "4" ? "4th" : "3rd"} edition` : ""); break;
-      case "asam_level": case "legacy": push(f.label, c[f.key]); break;
-      case "rated": {
-        const label = (f.labels && f.labels[ed]) || f.label;
-        const parts = [];
-        if (!empty(c[`${f.key}_rating`])) parts.push(`Rating: ${c[`${f.key}_rating`]}`);
-        if (c[`${f.key}_driver`]) parts.push("Dimensional driver");
-        if (!empty(c[f.key])) parts.push(String(c[f.key]));
-        push(label, parts.join(" · "));
-        break;
-      }
-      case "session":
-        if (c.session_start || c.session_end) push("Session time", `${c.session_start || "?"} to ${c.session_end || "?"}`);
-        break;
-      case "interventions":
-        push("Interventions used", [...(c.interventions || []), ...(c.interventions_other ? [c.interventions_other] : [])].join(", "));
-        break;
-      case "mse": {
-        const rows = Object.keys(c).filter((k) => k.startsWith("mse_") && !empty(c[k]))
-          .map((k) => `${humanize(k.slice(4))}: ${c[k]}`);
-        push("Mental status exam", rows.join("\n"));
-        break;
-      }
-      case "risk":
-        push("Risk assessment", [note.risk_level ? `Risk level: ${humanize(note.risk_level)}` : "", c.risk_narrative || ""]
-          .filter(Boolean).join("\n"));
-        break;
-      default: break;
-    }
-  }
-  return out;
-}
+/** A note's content as [{label, value}] using the note type's field definitions (src/note-types.js). */
+const noteSections = (note) => NT.noteSections(note);
 
 /**
  * Build the designated record set copy as a plain object (also the JSON export).
@@ -170,7 +111,6 @@ function noteSections(note) {
 function buildRecord(db, patient, { from = "", to = "", sections = SECTION_KEYS } = {}) {
   const inc = new Set(sections);
   const lo = from || "0000-01-01", hi = to || "9999-12-31";
-  const sud = [];
   const userName = (id) => {
     if (!id) return null;
     const u = db.prepare("SELECT name, credentials FROM users WHERE id = ?").get(id);
@@ -202,7 +142,6 @@ function buildRecord(db, patient, { from = "", to = "", sections = SECTION_KEYS 
     rec.diagnoses = db.prepare(
       `SELECT icd10_code, description, status, is_primary, onset_date FROM diagnoses WHERE patient_id = ?
        ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, is_primary DESC, id`).all(patient.id);
-    if (rec.diagnoses.some((d) => isSudCode(d.icd10_code))) sud.push("diagnoses");
   }
   if (inc.has("medications")) {
     rec.medications = db.prepare(
@@ -218,22 +157,18 @@ function buildRecord(db, patient, { from = "", to = "", sections = SECTION_KEYS 
        ORDER BY a.start_at`).all(patient.id, lo, hi);
   }
   if (inc.has("notes")) {
-    // Psychotherapy notes and drafts are never part of the copy.
+    // Drafts are never part of the copy.
     const notes = db.prepare(
-      `SELECT n.* FROM notes n WHERE n.patient_id = ? AND n.status = 'signed' AND n.type <> 'psychotherapy'
+      `SELECT n.* FROM notes n WHERE n.patient_id = ? AND n.status = 'signed'
        AND COALESCE(n.service_date, substr(n.signed_at, 1, 10)) BETWEEN ? AND ?
        ORDER BY COALESCE(n.service_date, substr(n.signed_at, 1, 10)), n.id`).all(patient.id, lo, hi);
     const addenda = db.prepare("SELECT author_id, content, created_at FROM note_addenda WHERE note_id = ? ORDER BY id");
-    rec.notes = notes.map((n) => {
-      if (n.type === "asam") sud.push("asam");
-      if (n.type === "roi" && parseJson(n.content, {}).includes_sud === "yes") sud.push("roi");
-      return {
-        type: n.type, type_label: TYPES[n.type] ? TYPES[n.type].label : humanize(n.type), format: n.format,
-        service_date: n.service_date, author: userName(n.author_id), signed_by: userName(n.signed_by), signed_at: n.signed_at,
-        risk_level: n.risk_level, sections: noteSections(n),
-        addenda: addenda.all(n.id).map((a) => ({ author: userName(a.author_id), created_at: a.created_at, content: a.content })),
-      };
-    });
+    rec.notes = notes.map((n) => ({
+      type: n.type, type_label: TYPES[n.type] ? TYPES[n.type].label : humanize(n.type), format: n.format,
+      service_date: n.service_date, author: userName(n.author_id), signed_by: userName(n.signed_by), signed_at: n.signed_at,
+      sections: noteSections(n),
+      addenda: addenda.all(n.id).map((a) => ({ author: userName(a.author_id), created_at: a.created_at, content: a.content })),
+    }));
   }
   if (inc.has("billing")) {
     const charges = db.prepare(
@@ -245,10 +180,7 @@ function buildRecord(db, patient, { from = "", to = "", sections = SECTION_KEYS 
     const charged = charges.filter((c) => c.status !== "void").reduce((s, c) => s + c.fee_cents, 0);
     const paid = payments.reduce((s, p) => s + p.amount_cents, 0);
     rec.billing = { charges, payments, total_charges_cents: charged, total_payments_cents: paid, balance_cents: charged - paid };
-    if (charges.some((c) => String(c.diagnosis_codes || "").split(",").some(isSudCode))) sud.push("billing");
   }
-  rec.part2 = sud.length > 0;
-  rec.part2_notice = rec.part2 ? PART2_NOTICE : null;
   return rec;
 }
 
@@ -330,18 +262,16 @@ function recordHtml(req, patient, rec) {
           <h1>Designated record set copy</h1>
           <p class="muted">Provided under the HIPAA right of access (45 CFR 164.524)</p></div>
         <dl class="facts print-patient">
-          <dt>Client</dt><dd>${patientName(patient)}</dd>
+          <dt>Patient</dt><dd>${patientName(patient)}</dd>
           <dt>DOB</dt><dd>${fmtDate(patient.dob)}</dd>
           <dt>MRN</dt><dd>${patient.mrn}</dd>
           <dt>Period</dt><dd>${range}</dd>
           <dt>Generated</dt><dd>${fmtTimestamp(rec.generated_at.replace("T", " ").slice(0, 19))}</dd>
         </dl>
       </header>
-      ${rec.part2 ? html`<p class="alert alert--info part2">${PART2_NOTICE}</p>` : ""}
       <p class="alert alert--info">${EXCLUSION_STATEMENT}</p>
       ${parts}
-      <footer class="print-foot muted small">Sections included: ${rec.sections_included.map((k) => SECTIONS.find((s) => s.key === k).label).join("; ")}.
-        ${rec.part2 ? PART2_NOTICE : ""}</footer>
+      <footer class="print-foot muted small">Sections included: ${rec.sections_included.map((k) => SECTIONS.find((s) => s.key === k).label).join("; ")}.</footer>
     </article>` });
 }
 
@@ -361,7 +291,7 @@ function recordsPage(req, res, patient, { errors = [], values = {}, status = 200
       <a class="btn btn--sm" href="/ehr/patients/${patient.id}/disclosures/accounting">Accounting of disclosures</a></div></div>
     <section class="card" aria-labelledby="copy-h">
       <h2 id="copy-h">Generate record copy</h2>
-      <p class="muted">Right of access (45 CFR 164.524): the client may inspect or receive a copy of their designated record set.
+      <p class="muted">Right of access (45 CFR 164.524): the patient may inspect or receive a copy of their designated record set.
         Respond within 30 days. ${EXCLUSION_STATEMENT}</p>
       ${errors.length ? html`<div class="alert alert--error" role="alert"><strong>Please fix the following:</strong>
         <ul class="list">${errors.map((e) => html`<li>${e}</li>`)}</ul></div>` : ""}
@@ -385,7 +315,7 @@ function recordsPage(req, res, patient, { errors = [], values = {}, status = 200
           <label class="check"><input type="checkbox" name="released" value="1" ${v.released ? raw("checked") : ""}> Released to the patient
             (or the patient's designee); logs a disclosure with basis "patient request"</label>
           <div class="form-grid">
-            <label for="released_to">Released to${O.choice({ name: "released_to", list: O.RELEASED_TO, value: v.released_to || "", other: true, placeholder: "The client (default)", otherPlaceholder: "Who received it" })}</label>
+            <label for="released_to">Released to${O.choice({ name: "released_to", list: O.RELEASED_TO, value: v.released_to || "", other: true, placeholder: "The patient (default)", otherPlaceholder: "Who received it" })}</label>
             <label for="released_method">Method${select("released_method", METHODS.map((m) => ({ value: m, label: m ? humanize(m) : "Select…" })), v.released_method)}</label>
           </div>
           <p class="hint">Leave unchecked for internal prints; those are audited but are not disclosures.</p>
@@ -433,16 +363,16 @@ router.post("/patients/:id/records/export", requirePerm("clinical:read"), (req, 
   if (values.released) {
     disclosureId = Number(req.db.prepare(
       `INSERT INTO disclosures (patient_id, disclosed_on, recipient, purpose, description, basis, includes_part2, method, entered_by)
-       VALUES (?, ?, ?, ?, ?, 'patient_request', ?, ?, ?)`).run(patient.id, today(), values.released_to || "Patient",
+       VALUES (?, ?, ?, ?, ?, 'patient_request', 0, ?, ?)`).run(patient.id, today(), values.released_to || "Patient",
       "Patient right of access (45 CFR 164.524)",
       `Designated record set copy (${values.format.toUpperCase()}): ${values.sections.map((k) => SECTIONS.find((s) => s.key === k).label).join("; ")}` +
         (values.from || values.to ? `; period ${values.from || "start"} to ${values.to || "present"}` : ""),
-      rec.part2 ? 1 : 0, values.released_method || null, req.user.id).lastInsertRowid);
+      values.released_method || null, req.user.id).lastInsertRowid);
     audit(req, "create", "disclosure", disclosureId, patient.id, "basis=patient_request; source=record_copy");
   }
   audit(req, "export", "record_copy", disclosureId, patient.id,
     `format=${values.format}; sections=${values.sections.join(",")}; range=${values.from || values.to ? "limited" : "all"}; ` +
-    `released=${values.released ? "yes" : "no"}; part2=${rec.part2 ? "yes" : "no"}`);
+    `released=${values.released ? "yes" : "no"}`);
 
   if (values.format === "json") {
     const fname = `record-copy-${String(patient.mrn).replace(/[^A-Za-z0-9_-]/g, "")}-${today()}.json`;
@@ -456,33 +386,20 @@ router.post("/patients/:id/records/export", requirePerm("clinical:read"), (req, 
 /* ------------------------------------------------------------------ */
 /* Disclosures                                                        */
 /* ------------------------------------------------------------------ */
-function roiNotes(db, patientId) {
-  return db.prepare(
-    `SELECT id, content, signed_at, service_date FROM notes WHERE patient_id = ? AND type = 'roi' AND status = 'signed' ORDER BY id DESC`)
-    .all(patientId).map((n) => ({ ...n, c: parseJson(n.content, {}) }));
-}
-
-/** Why an ROI consent can't support a disclosure on `onDate`, or null when valid. */
-function roiProblem(db, patientId, noteId, onDate, { part2 = false } = {}) {
-  const n = db.prepare("SELECT * FROM notes WHERE id = ?").get(noteId);
-  if (!n || n.patient_id !== patientId) return "The linked consent was not found for this patient.";
-  if (n.type !== "roi") return "The linked note is not a release-of-information consent.";
-  if (n.status !== "signed") return "The linked release-of-information consent is not signed.";
-  const c = parseJson(n.content, {});
-  if (!empty(c.revocation)) return "The linked release-of-information consent has been revoked.";
-  if (!isDate(String(c.expires_on || ""))) return "The linked consent has no valid expiration date.";
-  if (c.expires_on < onDate) return `The linked release-of-information consent expired on ${fmtDate(c.expires_on)}.`;
-  if (isDate(String(c.signed_on || "")) && c.signed_on > onDate) return "The disclosure date is before the consent was signed.";
-  if (c.direction === "obtain_from") return "The linked consent only permits obtaining information, not releasing it.";
-  if (part2 && c.includes_sud !== "yes") return "The linked consent does not cover substance use disorder (42 CFR Part 2) records.";
+/** Why a patient authorization can't support a disclosure on `onDate`, or null when it can. */
+function authorizationProblem({ on_file, expires_on }, onDate) {
+  if (!on_file) return "A disclosure based on authorization needs a signed patient authorization on file. Confirm it is on file.";
+  if (!isDate(String(expires_on || ""))) return "Enter the authorization's expiration date.";
+  if (isDate(String(onDate || "")) && expires_on < onDate) return `The patient's authorization expired on ${fmtDate(expires_on)}.`;
   return null;
 }
+const AUTH_TAG = /\n?\[Signed patient authorization on file; expires \d{4}-\d{2}-\d{2}\]$/;
 
 function validateDisclosure(db, patientId, body) {
   const v = {
     disclosed_on: str(body.disclosed_on, 10), recipient: str(body.recipient, 300), purpose: O.readChoice(body, "purpose", { list: O.DISCLOSURE_PURPOSES, other: true, max: 500 }) || "",
-    description: str(body.description, 2000), basis: str(body.basis, 30), method: str(body.method, 30),
-    includes_part2: body.includes_part2 === "1" ? 1 : 0, authorization_note_id: str(body.authorization_note_id, 12),
+    description: str(body.description, 2000).replace(AUTH_TAG, ""), basis: str(body.basis, 30), method: str(body.method, 30),
+    authorization_on_file: body.authorization_on_file === "1" ? 1 : 0, authorization_expires: str(body.authorization_expires, 10),
   };
   const errors = [];
   if (!isDate(v.disclosed_on)) errors.push("Enter the date of the disclosure.");
@@ -492,36 +409,24 @@ function validateDisclosure(db, patientId, body) {
   if (!v.description) errors.push("Describe the information disclosed.");
   if (!BASIS_LABEL[v.basis]) errors.push("Choose a valid basis for the disclosure.");
   if (!METHODS.includes(v.method)) errors.push("Choose a valid method.");
-  let noteId = null;
-  if (v.authorization_note_id) {
-    if (!/^\d+$/.test(v.authorization_note_id)) errors.push("Choose a valid consent.");
-    else noteId = Number(v.authorization_note_id);
-  }
   if (v.basis === "authorization") {
-    if (!noteId) errors.push("A disclosure based on authorization requires a linked, signed release-of-information consent.");
-    else if (isDate(v.disclosed_on)) {
-      const problem = roiProblem(db, patientId, noteId, v.disclosed_on, { part2: !!v.includes_part2 });
-      if (problem) errors.push(problem);
-    }
-  } else if (noteId) {
-    const n = db.prepare("SELECT patient_id, type, status FROM notes WHERE id = ?").get(noteId);
-    if (!n || n.patient_id !== patientId || n.type !== "roi" || n.status !== "signed") errors.push("The linked note must be a signed release-of-information consent for this patient.");
+    const problem = authorizationProblem({ on_file: v.authorization_on_file, expires_on: v.authorization_expires }, v.disclosed_on);
+    if (problem) errors.push(problem);
   }
-  return { v: { ...v, authorization_note_id: noteId }, errors };
+  return { v, errors };
 }
 
 const discRows = (db, patientId, since = "0000-01-01") => db.prepare(
   `SELECT d.*, u.name AS entered_by_name FROM disclosures d LEFT JOIN users u ON u.id = d.entered_by
    WHERE d.patient_id = ? AND d.disclosed_on >= ? ORDER BY d.disclosed_on DESC, d.id DESC`).all(patientId, since);
 
-function disclosureTable(rows, { notice = true } = {}) {
+function disclosureTable(rows) {
   if (!rows.length) return html`<p class="muted">None recorded.</p>`;
   return html`<div class="table-wrap"><table class="table print-table"><thead><tr><th>Date</th><th>Recipient</th><th>Information disclosed</th>
     <th>Purpose / basis</th><th>Method</th></tr></thead><tbody>${rows.map((d) => html`<tr>
     <td>${fmtDate(d.disclosed_on)}</td><td class="prewrap">${d.recipient}</td>
-    <td class="prewrap">${d.description}${d.includes_part2 ? html`<br><span class="pill pill--warn">42 CFR Part 2</span>` : ""}
-      ${d.includes_part2 && notice ? html`<br><small class="part2">${PART2_REDISCLOSURE}</small>` : ""}</td>
-    <td>${d.purpose}<br><span class="muted small">${BASIS_LABEL[d.basis] || humanize(d.basis)}${d.authorization_note_id ? ` · consent #${d.authorization_note_id}` : ""}</span></td>
+    <td class="prewrap">${d.description}</td>
+    <td>${d.purpose}<br><span class="muted small">${BASIS_LABEL[d.basis] || humanize(d.basis)}</span></td>
     <td>${d.method ? humanize(d.method) : ""}</td></tr>`)}</tbody></table></div>`;
 }
 
@@ -529,7 +434,6 @@ function disclosuresPage(req, res, patient, { errors = [], values = {}, status =
   const db = req.db;
   const rows = discRows(db, patient.id);
   const canWrite = canRecordDisclosure(req.user);
-  const rois = canWrite ? roiNotes(db, patient.id) : [];
   const v = { disclosed_on: today(), basis: "authorization", method: "", ...values };
   audit(req, "view", "disclosure", null, patient.id, "disclosure log");
   res.status(status).send(chartPage(req, patient, "overview", html`
@@ -539,9 +443,9 @@ function disclosuresPage(req, res, patient, { errors = [], values = {}, status =
         <a class="btn btn--sm" href="/ehr/patients/${patient.id}/disclosures/accounting">Accounting of disclosures</a></div></div>
     <section class="card" aria-labelledby="log-h">
       <h2 id="log-h">Release log</h2>
-      <p class="muted">Every release of this client's information outside the clinic, including those excluded from the
-        accounting the client may request (45 CFR 164.528).</p>
-      ${disclosureTable(rows, { notice: false })}
+      <p class="muted">Every release of this patient's information outside the clinic, including those excluded from the
+        accounting the patient may request (45 CFR 164.528).</p>
+      ${disclosureTable(rows)}
     </section>
     ${canWrite ? html`<section class="card" aria-labelledby="new-h">
       <h2 id="new-h">Record a disclosure</h2>
@@ -556,13 +460,13 @@ function disclosuresPage(req, res, patient, { errors = [], values = {}, status =
             placeholder="Name / organization, address if known"></label>
           <label for="purpose">Purpose ${O.choice({ name: "purpose", list: O.DISCLOSURE_PURPOSES, value: v.purpose || "", other: true, required: true, placeholder: "Choose a purpose…" })}</label>
           <label for="method">Method${select("method", METHODS.map((m) => ({ value: m, label: m ? humanize(m) : "Select…" })), v.method)}</label>
-          <label for="authorization_note_id">Release-of-information consent${select("authorization_note_id",
-            [{ value: "", label: "None" }, ...rois.map((n) => ({ value: n.id,
-              label: `#${n.id} · ${n.c.recipient || "Recipient not recorded"} · expires ${n.c.expires_on ? fmtDate(n.c.expires_on) : "?"}${!empty(n.c.revocation) ? " · REVOKED" : ""}` }))],
-            v.authorization_note_id)}<span class="hint">Required when the basis is authorization. Must be signed, unexpired and not revoked.</span></label>
           <label for="description" class="span-all">Information disclosed<textarea id="description" name="description" rows="3" maxlength="2000" required>${v.description || ""}</textarea></label>
-          <label class="check"><input type="checkbox" name="includes_part2" value="1" ${v.includes_part2 ? raw("checked") : ""}>
-            Includes substance use disorder records (42 CFR Part 2)</label>
+          <fieldset class="span-all"><legend>Patient authorization <span class="hint">(required when the basis is authorization)</span></legend>
+            <div class="form-grid">
+              <label class="check"><input type="checkbox" name="authorization_on_file" value="1" ${v.authorization_on_file ? raw("checked") : ""}>
+                A signed authorization from the patient is on file and has not been revoked</label>
+              <label for="authorization_expires">Authorization expires<input type="date" id="authorization_expires" name="authorization_expires" value="${v.authorization_expires || ""}"></label>
+            </div></fieldset>
         </div>
         <div class="form-actions"><button class="btn btn--primary" type="submit">Record disclosure</button></div>
       </form>
@@ -580,11 +484,12 @@ router.post("/patients/:id/disclosures", requireDisclosureWrite, (req, res) => {
   if (!patient) return;
   const { v, errors } = validateDisclosure(req.db, patient.id, req.body || {});
   if (errors.length) return disclosuresPage(req, res, patient, { errors, values: v, status: 400 });
+  const description = v.basis === "authorization" ? `${v.description}\n[Signed patient authorization on file; expires ${v.authorization_expires}]` : v.description;
   const id = Number(req.db.prepare(
-    `INSERT INTO disclosures (patient_id, disclosed_on, recipient, purpose, description, basis, authorization_note_id, includes_part2, method, entered_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(patient.id, v.disclosed_on, v.recipient, v.purpose, v.description, v.basis,
-    v.authorization_note_id, v.includes_part2, v.method || null, req.user.id).lastInsertRowid);
-  audit(req, "create", "disclosure", id, patient.id, `basis=${v.basis}; part2=${v.includes_part2 ? "yes" : "no"}`);
+    `INSERT INTO disclosures (patient_id, disclosed_on, recipient, purpose, description, basis, includes_part2, method, entered_by)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`).run(patient.id, v.disclosed_on, v.recipient, v.purpose, description, v.basis,
+    v.method || null, req.user.id).lastInsertRowid);
+  audit(req, "create", "disclosure", id, patient.id, `basis=${v.basis}`);
   req.flash("success", "Disclosure recorded.");
   res.redirect(`/ehr/patients/${patient.id}/disclosures`);
 });
@@ -609,7 +514,7 @@ router.get("/patients/:id/disclosures/accounting", requireDisclosureView, (req, 
           <h1>Accounting of disclosures</h1>
           <p class="muted">45 CFR 164.528 · ${fmtDate(since)} to ${fmtDate(t)}</p></div>
         <dl class="facts print-patient">
-          <dt>Client</dt><dd>${patientName(patient)}</dd>
+          <dt>Patient</dt><dd>${patientName(patient)}</dd>
           <dt>DOB</dt><dd>${fmtDate(patient.dob)}</dd>
           <dt>MRN</dt><dd>${patient.mrn}</dd>
           <dt>Prepared</dt><dd>${fmtDate(t)}</dd>
@@ -632,4 +537,4 @@ router.get("/patients/:id/disclosures/accounting", requireDisclosureView, (req, 
     </article>` }));
 });
 
-module.exports = { router, buildRecord, noteSections, roiProblem, NOT_ACCOUNTABLE, PART2_NOTICE, PART2_REDISCLOSURE };
+module.exports = { router, buildRecord, noteSections, authorizationProblem, NOT_ACCOUNTABLE, EXCLUSION_STATEMENT };
