@@ -34,16 +34,6 @@ function isIndependentCredential(credentials) {
   return credentialTokens(credentials).some(({ token, cred }) => (cred ? !!cred.independent : INDEPENDENT_RE.test(token)));
 }
 
-/*
- * Compatibility shims (no co-signature in ChartReady TRT). Kept only so modules still calling the old API keep working
- * until they drop those calls; the integrator deletes them afterwards. Do not use in new code.
- */
-const COSIGN_HOURS = () => 0;
-const NO_COSIGN_TYPES = [];
-const requiresCosign = () => false;
-const canSupervise = () => false;
-const mayCosign = () => false;
-
 /* ---------- time helpers ---------- */
 /** Offset (ms) of the clinic time zone from UTC at a given instant. */
 function tzOffset(ms) {
@@ -74,6 +64,4 @@ function serviceEndMs(note, appt) {
   return day ? localToMs(day, "23:59") : null;
 }
 
-module.exports = { SIGN_HOURS, INDEPENDENT_RE, credentialTokens, isIndependentCredential, localToMs, utcToMs, msToUtc, serviceEndMs,
-  // compatibility shims, see above
-  COSIGN_HOURS, NO_COSIGN_TYPES, requiresCosign, canSupervise, mayCosign };
+module.exports = { SIGN_HOURS, INDEPENDENT_RE, credentialTokens, isIndependentCredential, localToMs, utcToMs, msToUtc, serviceEndMs };

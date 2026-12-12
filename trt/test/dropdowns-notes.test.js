@@ -1,15 +1,13 @@
 "use strict";
+// Note dropdowns and checkboxes: contact who/how, discharge reason, symptom scores, side effects, diagnosis.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { start } = require("./helpers");
+const NT = require("../src/note-types");
 
 const PW = "Test-Password-123!";
 let t, pid;
-before(async () => {
-  t = await start(); pid = t.ctx.patients[1];
-  t.db.prepare("UPDATE treatment_plans SET status = 'completed' WHERE patient_id = ? AND status = 'active'").run(pid);
-  t.db.prepare("INSERT INTO treatment_plans (patient_id, author_id, status, start_date, review_date, activated_at) VALUES (?, ?, 'active', date('now'), date('now', '+90 days'), datetime('now'))").run(pid, t.ctx.users.nurse);
-});
+before(async () => { t = await start(); pid = t.ctx.patients[1]; });
 after(async () => { await t.stop(); });
 
 const noteIdFrom = (res) => Number((res.location || "").match(/\/ehr\/notes\/(\d+)$/)[1]);
@@ -19,99 +17,84 @@ async function create(c, fields) {
   assert.equal(r.status, 302, r.text.slice(0, 400));
   return noteIdFrom(r);
 }
-const intake = (extra = {}) => ({ type: "intake", format: "intake", presenting_problem: "Worry", hpi: "Six months of worry",
-  diagnostic_impression: "GAD", recommendations: "Weekly CBT", risk_level: "low", ...extra });
+const visit = (extra = {}) => ({ type: "trt_visit", format: "soap", interval_history: "Synthetic history.", side_effects: ["None reported"],
+  assessment: "Synthetic assessment.", dose_action: "continue", next_visit: "3 months", ...extra });
 
-test("MSE renders as dropdowns with an Other box", async () => {
+test("contact note: who/how dropdowns use the TRT lists (no behavioral health entries) and are required to sign", async () => {
   const c = await t.login("nurse");
-  const r = await c.get(`/ehr/patients/${pid}/notes/new?type=intake`);
+  const r = await c.get(`/ehr/patients/${pid}/notes/new?type=contact`);
   assert.equal(r.status, 200);
-  assert.match(r.text, /<select id="mse_mood" name="mse_mood"/);
-  assert.match(r.text, /<option value="Anxious">Anxious<\/option>/);
-  assert.match(r.text, /<option value="" selected>Not assessed<\/option>/);
-  assert.match(r.text, /name="mse_affect_other"/);
-  const p = await c.get(`/ehr/patients/${pid}/notes/new?type=psychiatry`);
-  assert.match(p.text, /<select id="mse_appearance" name="mse_appearance"/);
-});
+  assert.match(r.text, /<select id="contact_who" name="contact_who"/);
+  for (const w of ["Patient", "Pharmacy", "Lab", "Other provider", "Family member \\(with patient consent\\)"]) assert.match(r.text, new RegExp(`<option value="${w}">`));
+  for (const h of ["Phone", "Patient portal", "Text message", "In person"]) assert.match(r.text, new RegExp(`<option value="${h}">`));
+  assert.match(r.text, /name="contact_who_other"/);
+  assert.doesNotMatch(r.text, /Psychiatric prescriber|Probation|Crisis team|Housing provider/);
 
-test("MSE saves list picks and Other text as plain strings; edit form re-selects them", async () => {
-  const c = await t.login("nurse");
-  const id = await create(c, intake({ mse_mood: "Anxious", mse_affect: "__other", mse_affect_other: "Bright", mse_appearance: "Well-groomed" }));
-  const k = content(id);
-  assert.equal(k.mse_mood, "Anxious");
-  assert.equal(k.mse_affect, "Bright");
-  assert.equal(k.mse_appearance, "Well-groomed");
-  assert.equal(k.mse_speech, "");
-  assert.ok(!("mse_affect_other" in k));
+  const id = await create(c, { type: "contact", format: "narrative", contact_who: "__other", contact_who_other: "Compounding pharmacy rep", contact_how: "Fax", summary: "Synthetic summary." });
+  assert.equal(content(id).contact_who, "Compounding pharmacy rep");
+  assert.equal(content(id).contact_how, "Fax");
   const e = await c.get(`/ehr/notes/${id}/edit`);
-  assert.equal(e.status, 200);
-  assert.match(e.text, /<option value="Anxious" selected>Anxious<\/option>/);
-  assert.match(e.text, /<option value="__other" selected>Other \(type it\)<\/option>/);
-  assert.match(e.text, /name="mse_affect_other" id="mse_affect_other" value="Bright"/);
-  // An older free-text value (posted directly) is kept and shows in the Other box.
-  const old = await create(c, intake({ mse_mood: "\"Better\" per client" }));
-  assert.equal(content(old).mse_mood, "\"Better\" per client");
-  const e2 = await c.get(`/ehr/notes/${old}/edit`);
-  assert.match(e2.text, /name="mse_mood_other" id="mse_mood_other" value="&quot;Better&quot; per client"/);
-  // The read view shows the stored strings.
-  const v = await c.get(`/ehr/notes/${id}`);
-  assert.match(v.text, /<dd>Bright<\/dd>/);
-});
-
-test("contact note: who/how dropdowns store combined text in contact_with and sign", async () => {
-  const c = await t.login("nurse");
-  const f = await c.get(`/ehr/patients/${pid}/notes/new?type=contact`);
-  assert.match(f.text, /<select id="contact_who" name="contact_who"/);
-  assert.match(f.text, /<select id="contact_how" name="contact_how"/);
-  const id = await create(c, { type: "contact", format: "narrative", contact_who: "Primary care provider", contact_how: "Phone", narrative: "Coordinated meds" });
-  const k = content(id);
-  assert.equal(k.contact_with, "Primary care provider · Phone");
-  assert.equal(k.contact_who, "Primary care provider");
-  assert.equal(k.contact_how, "Phone");
-  const e = await c.get(`/ehr/notes/${id}/edit`);
-  assert.match(e.text, /<option value="Primary care provider" selected>/);
-  assert.match(e.text, /<option value="Phone" selected>/);
+  assert.match(e.text, /name="contact_who_other" id="contact_who_other" value="Compounding pharmacy rep"/);
+  assert.match(e.text, /<option value="Fax" selected>/);
   assert.equal((await c.post(`/ehr/notes/${id}/sign`, { password: PW })).status, 302);
-  const v = await c.get(`/ehr/notes/${id}`);
-  assert.match(v.text, /Primary care provider · Phone/);
 
-  // Who without a method can't be signed; a method outside the list is rejected.
-  const half = await create(c, { type: "contact", format: "narrative", contact_who: "Client", narrative: "Brief check-in" });
-  const s = await c.post(`/ehr/notes/${half}/sign`, { password: PW });
-  assert.equal(s.status, 400);
-  assert.match(s.text, /Contact method is required/);
-  const bad = await c.post(`/ehr/patients/${pid}/notes`, { type: "contact", format: "narrative", service_date: "2026-11-02", contact_who: "Client", contact_how: "Carrier pigeon", narrative: "x" });
+  const bad = await c.post(`/ehr/patients/${pid}/notes`, { service_date: "2026-11-02", type: "contact", format: "narrative", contact_who: "Pharmacy", contact_how: "Carrier pigeon", summary: "x" });
   assert.equal(bad.status, 400);
-
-  // Nothing chosen: required to sign.
-  const none = await create(c, { type: "contact", format: "narrative", narrative: "Left a note" });
-  const s2 = await c.post(`/ehr/notes/${none}/sign`, { password: PW });
-  assert.equal(s2.status, 400);
-  assert.match(s2.text, /Contact with \/ method is required/);
-
-  // Typed Other contact and older combined text (contact_with only) still sign.
-  const other = await create(c, { type: "contact", format: "narrative", contact_who: "__other", contact_who_other: "School counselor", contact_how: "Email", narrative: "IEP" });
-  assert.equal(content(other).contact_with, "School counselor · Email");
-  const legacy = await create(c, { type: "contact", format: "narrative", contact_with: "Patient by phone", narrative: "Older client" });
-  assert.equal(content(legacy).contact_with, "Patient by phone");
-  const le = await c.get(`/ehr/notes/${legacy}/edit`);
-  assert.match(le.text, /name="contact_who_other" id="contact_who_other" value="Patient by phone"/);
-  assert.equal((await c.post(`/ehr/notes/${legacy}/sign`, { password: PW })).status, 302);
+  assert.match(bad.text, /Choose a valid option for Method/);
+  const noHow = await create(c, { type: "contact", format: "narrative", contact_who: "Lab", contact_how: "", summary: "Synthetic." });
+  const s = await c.post(`/ehr/notes/${noHow}/sign`, { password: PW });
+  assert.equal(s.status, 400);
+  assert.match(s.text, /Method is required/);
 });
 
-test("discharge reason is a dropdown with Other, stored in discharge_reason", async () => {
-  const c = await t.login("nurse");
-  const f = await c.get(`/ehr/patients/${pid}/notes/new?type=discharge`);
-  assert.match(f.text, /<select id="discharge_reason" name="discharge_reason"/);
-  assert.match(f.text, /<option value="Treatment goals met">/);
-  const base = { type: "discharge", format: "narrative", treatment_summary: "12 sessions of CBT", discharge_status: "Stable", recommendations: "PCP follow-up" };
-  const id = await create(c, { ...base, discharge_reason: "Treatment goals met" });
-  assert.equal(content(id).discharge_reason, "Treatment goals met");
-  assert.equal((await c.post(`/ehr/notes/${id}/sign`, { password: PW })).status, 302);
-  const o = await create(c, { ...base, discharge_reason: "__other", discharge_reason_other: "Moved out of state" });
-  assert.equal(content(o).discharge_reason, "Moved out of state");
-  const blank = await create(c, base);
-  const s = await c.post(`/ehr/notes/${blank}/sign`, { password: PW });
+test("discharge reason is a dropdown with Other; listed and typed values save; required to sign", async () => {
+  const c = await t.login("provider");
+  const r = await c.get(`/ehr/patients/${pid}/notes/new?type=discharge`);
+  assert.match(r.text, /<select id="discharge_reason" name="discharge_reason"/);
+  for (const x of NT.DISCHARGE_REASONS) assert.match(r.text, new RegExp(`<option value="${x}">`));
+  assert.match(r.text, /name="discharge_reason_other"/);
+  assert.doesNotMatch(r.text, /Referred to a higher level of care|Incarcerated/);
+  const base = { type: "discharge", format: "narrative", discharge_status: "Stable", stop_plan: "Taper dose before stopping", stop_instructions: "Synthetic instructions." };
+  const listed = await create(c, { ...base, discharge_reason: "Contraindication developed" });
+  assert.equal(content(listed).discharge_reason, "Contraindication developed");
+  assert.equal((await c.post(`/ehr/notes/${listed}/sign`, { password: PW })).status, 302);
+  const typed = await create(c, { ...base, discharge_reason: "__other", discharge_reason_other: "Cost of therapy" });
+  assert.equal(content(typed).discharge_reason, "Cost of therapy");
+  const v = await c.get(`/ehr/notes/${typed}`);
+  assert.match(v.text, /Cost of therapy/);
+  const none = await create(c, { ...base, discharge_reason: "" });
+  const s = await c.post(`/ehr/notes/${none}/sign`, { password: PW });
   assert.equal(s.status, 400);
-  assert.match(s.text, /Reason for discharge is required/);
+  assert.match(s.text, /Reason is required/);
+});
+
+test("symptom scores are 0-10 dropdowns for each trt.SYMPTOMS item", async () => {
+  const c = await t.login("provider");
+  const r = await c.get(`/ehr/patients/${pid}/notes/new?type=trt_visit`);
+  for (const k of ["energy", "libido", "mood", "sleep", "erectile", "focus"]) assert.match(r.text, new RegExp(`<select name="sx_${k}">`));
+  assert.match(r.text, /<option value="10"\s*>10<\/option>/);
+  const id = await create(c, visit({ sx_libido: "3", sx_focus: "10" }));
+  assert.equal(content(id).sx_libido, "3");
+  assert.equal(content(id).sx_focus, "10");
+  assert.equal(content(id).sx_energy, "");
+});
+
+test("side effects are checkboxes; 'None reported' is exclusive; details text is kept", async () => {
+  const c = await t.login("provider");
+  const id = await create(c, visit({ side_effects: ["Acne / oily skin", "Injection site reaction", "Made up"], side_effects_notes: "Synthetic: upper back" }));
+  assert.deepEqual(content(id).side_effects, ["Acne / oily skin", "Injection site reaction"]);
+  const e = await c.get(`/ehr/notes/${id}/edit`);
+  assert.match(e.text, /value="Acne \/ oily skin" checked/);
+  assert.match(e.text, /value="Synthetic: upper back"/);
+  const bad = await c.post(`/ehr/patients/${pid}/notes`, { service_date: "2026-11-02", ...visit({ side_effects: ["None reported", "Acne / oily skin"] }) });
+  assert.equal(bad.status, 400);
+});
+
+test("diagnosis dropdown lists the TRT codes with Other", async () => {
+  const c = await t.login("provider");
+  const id = await create(c, visit({ diagnosis: "__other", diagnosis_other: "E89.5 Postprocedural testicular hypofunction" }));
+  assert.equal(content(id).diagnosis, "E89.5 Postprocedural testicular hypofunction");
+  const id2 = await create(c, visit({ diagnosis: "E23.0" }));
+  const v = await c.get(`/ehr/notes/${id2}`);
+  assert.match(v.text, /E23\.0 Hypopituitarism/);
 });
