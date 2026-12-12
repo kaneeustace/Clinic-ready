@@ -78,6 +78,9 @@ function createApp(db) {
     if (mod.publicRouter) app.use("/api", mod.publicRouter);
   }
 
+  /* ---------- Public "Request a consult" page (no login; see routes/requests.js) ---------- */
+  app.use("/request", noStore, require("./routes/requests").pageRouter);
+
   /* ---------- Patient portal (client accounts; own session cookie; see routes/portal.js) ---------- */
   app.use("/portal", noStore, require("./routes/portal").clientRouter);
 
