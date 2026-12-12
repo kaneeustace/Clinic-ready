@@ -116,3 +116,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   .link-arrow { display: block; margin: .75rem 0 0; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* ChartReady TRT additions */
+.eyebrow { font-size: .85rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 .9rem; }
+.split--phone { grid-template-columns: 1.3fr 1fr; align-items: center; }
+.shot--phone { max-width: 300px; justify-self: center; }
+.shot--phone img { border-radius: 18px; }
+@media (max-width: 860px) { .split--phone { grid-template-columns: 1fr; } }

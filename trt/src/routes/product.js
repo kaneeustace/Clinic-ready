@@ -1,13 +1,13 @@
 "use strict";
 /*
- * ChartReady sales website (the software, not a clinic):
- *   GET  /software            product page: features, AHCCCS, phone check-in, pricing, security, FAQ, book a demo
+ * ChartReady TRT sales website (the software, not a clinic):
+ *   GET  /software            product page: what it does, screenshots, pricing, what's coming, HIPAA, FAQ, book a demo
  *   POST /software/demo       "Book a demo" form → sales_leads (+ email to EHR_SALES_EMAIL when email is set up)
  *   GET  /ehr/admin/leads     (admin) the leads, with status
  *
- * EHR_SITE_MODE decides what the site root (/) shows: "product" (default) = this page, "clinic" = the sample clinic
- * website, "ehr" = straight to the EHR sign-in (customer clinics).
- * Pricing is "launch pricing" from the business plan; change it in PLANS below.
+ * EHR_SITE_MODE decides what the site root (/) shows: "product" (default) = this page, "ehr" = straight to the EHR
+ * sign-in (customer clinics). Pricing lives in PLANS below. Keep every claim on this page true of the shipped product:
+ * anything not built yet belongs under COMING.
  */
 const crypto = require("node:crypto");
 const express = require("express");
@@ -21,45 +21,53 @@ const publicRouter = express.Router();
 const router = express.Router();
 
 const PLANS = [
-  { name: "Solo", price: 149, blurb: "For a small private practice.", features: ["1 location", "Up to 5 clinicians", "Everything in the EHR", "AI note compliance checks", "Phone check-in"] },
-  { name: "Clinic", price: 399, featured: true, blurb: "For outpatient and IOP clinics.", features: ["Up to 20 clinicians", "Supervisor co-signs and signature deadlines", "Level of care, UR and census", "Front-desk iPad kiosk", "Onboarding help"] },
-  { name: "Group", price: 799, blurb: "For multi-site organizations.", features: ["Multiple locations", "Custom rules per payer contract", "Priority support", "Data setup help"] },
+  { name: "Solo", price: 149, blurb: "One prescriber running a lean clinic.",
+    features: ["1 prescriber, plus front desk and billing logins", "Everything in the EHR, including the portal and check-in", "Email support"] },
+  { name: "Clinic", price: 349, featured: true, blurb: "A clinic with nurses or MAs giving injections.",
+    features: ["Up to 5 staff logins", "Everything in Solo", "An onboarding call", "Help moving patients and stock from your old system"] },
+  { name: "Multi-site", price: 699, from: true, blurb: "Several locations or a larger team.",
+    features: ["More staff and locations, priced per clinic", "Everything in Clinic", "Priority support", "Data setup help"] },
 ];
 
-/* What's in it, grouped the way a clinic thinks about its day. Plain sentences, no slogans. */
+/* What it does, grouped the way a TRT clinic thinks about its day. Plain sentences, no slogans. */
 const SECTIONS = [
-  ["Notes and plans", [
-    ["Progress, intake, group, psychiatry, ASAM, safety plans", "Required fields are checked before a note can be signed, and signed notes can only be corrected by addendum."],
-    ["Treatment plans tied to every note", "Problems, goals, objectives and interventions. A progress note can't be written without an active plan."],
-    ["Signature deadlines you can see", "Clinicians sign within 24 hours and supervisors co-sign within 48. Each clinician gets an end-of-day email of what's still open."],
-    ["A second read before you bill", "Rule checks on every note, and an optional AI review that points to the exact sentence a payer would question."],
+  ["Dosing", [
+    ["Dose log and injection schedule", "Each injection, pellet insertion or take-home supply is logged with the lot, dose, volume and site. The next due date follows from the regimen, so the dashboard shows who is due today and who is late."],
+    ["Lab monitoring with alerts", "Total and free testosterone, estradiol, hematocrit, hemoglobin, PSA, LH and FSH. Hematocrit over 54%, PSA over 4 or a PSA rise of more than 1.4 in a year raise an alert, and trough levels are checked against a 450–600 ng/dL target by default. Each clinic can change the thresholds."],
+    ["Lab trends", "Charts of testosterone, estradiol, hematocrit and PSA over time, next to the symptom scores, so a dose change can be judged at a glance."],
   ]],
-  ["Front desk", [
-    ["Check-in on the client's own phone", "A link goes out an hour before the visit. Clients confirm their details, photograph a new insurance card and answer the PHQ-9 and GAD-7."],
-    ["A patient portal", "Clients see appointments, message their care team, read their record and visit notes, and download it. They join by an invitation from their chart."],
-    ["A lobby iPad that resets itself", "For clients who'd rather not use their phone. Group sessions show who has arrived."],
+  ["Controlled substances", [
+    ["A Schedule III ledger", "Every lot received, dose given or dispensed, waste with a witness, adjustment and void is a ledger entry. Balances are calculated, never typed in, and the ledger exports for inspection."],
+    ["Stock with lot and expiry", "Open lots show what is on hand. Lots that run low or expire within 30 days show up on the dashboard."],
   ]],
-  ["Programs", [
-    ["Level of care and utilization review", "Admissions, step-downs, authorizations with days used, next review dates and a daily census for IOP, PHP and residential."],
-    ["AHCCCS documentation", "For clients with an AHCCCS ID: AMPM 940 encounter fields, service plan rules, modifiers and place-of-service checks."],
-    ["Hormone therapy (optional)", "Testosterone regimens, labs with hematocrit and PSA alerts, a dose log and a Schedule III stock record."],
+  ["Visits", [
+    ["TRT note templates", "Intake with the contraindication screen and baseline labs, follow-up visits with the dose decision, injection notes, lab reviews, contact notes and stop-therapy notes. Latest labs fill in for you, and signed notes can only be changed by addendum."],
+    ["Lobby check-in with symptom scores", "Patients check in on their phone or a lobby iPad, confirm their details and insurance, and score energy, libido, mood, sleep, erections and focus from 0 to 10. Staff see the change since the last visit."],
+    ["Patient portal", "Patients see appointments and results, message the clinic and download their record."],
   ]],
-  ["Prescribing and billing", [
-    ["Prescriptions", "Written and signed in the chart, printed for a wet signature or recorded from your e-prescribing system. Refill limits for controlled substances are enforced."],
-    ["Charges and superbills", "Units come from documented minutes. Superbills carry your NPI and tax ID; your biller or clearinghouse submits the claims."],
+  ["Billing and data", [
+    ["Billing built around injections", "Doses in the log that have not been billed are listed, and one click turns them into 96372 plus the testosterone J-code with units in mg. Superbills carry your NPI and tax ID; your biller or clearinghouse submits the claims."],
+    ["A standard FHIR API", "FHIR R4 with SMART on FHIR sign-in, so labs, partners and data warehouses can read records with scoped access."],
+    ["Export any time", "Patient records, the audit log, the stock ledger and encrypted backups. Month to month, and the data stays yours."],
   ]],
-  ["Your data", [
-    ["A standard FHIR API", "Labs, partners and data warehouses can read records with scoped access. Notes are never shared through it."],
-    ["Export any time", "Client records, the audit log and encrypted backups. Month to month, and the data stays yours."],
-  ]],
+];
+
+/* On the roadmap, not built. Say so plainly. */
+const COMING = [
+  ["EPCS e-prescribing", "Sending prescriptions for controlled substances to pharmacies electronically, through a certified partner. Today prescriptions are written and signed in the chart and printed, or recorded from your e-prescribing system."],
+  ["Memberships with card-on-file billing", "Monthly TRT memberships charged automatically."],
+  ["Lab interfaces", "Orders to and results from Quest and LabCorp. Today results are entered from the lab report."],
+  ["Online booking", "Patients pick their own injection slot from your website."],
+  ["Telehealth", "Video visits inside the EHR. Today a telehealth appointment carries a link to the video service you already use."],
 ];
 
 const FAQ = [
-  ["Does it submit claims?", "Not yet. ChartReady checks codes, units and modifiers and produces superbills. Your billing service or clearinghouse submits the claims."],
-  ["Can it e-prescribe?", "Prescriptions are written, signed and printed in ChartReady, and you can record ones sent from your e-prescribing system. Sending electronically to pharmacies, including controlled substances, is on the roadmap through a certified partner."],
-  ["Is it HIPAA compliant?", "It has the safeguards HIPAA expects: role-based access, two-factor sign-in, automatic sign-out, a tamper-evident audit log and encrypted backups. We sign a Business Associate Agreement with every clinic."],
+  ["Does it submit claims?", "Not yet. It builds the charges, checks codes and units and prints superbills. Your billing service or clearinghouse submits the claims. Many TRT clinics are cash-pay, and that works too."],
+  ["Can it e-prescribe testosterone?", "Not yet. Electronic prescribing of controlled substances (EPCS) is on the roadmap through a certified partner. Today you write and sign the prescription in the chart and print it, or record one sent from your e-prescribing system."],
+  ["Do lab results come in automatically?", "Not yet. Results are entered from the lab report in a few seconds per draw. Quest and LabCorp interfaces are on the roadmap."],
+  ["Can we change the alert thresholds?", "Yes. The hematocrit, PSA and testosterone target defaults follow common guidance, and each clinic can set its own."],
   ["Can staff use it on their phones?", "Yes. It installs to the home screen on iPhone and Android, and nothing is stored on the phone."],
-  ["Can we bring our records from another EHR?", "Yes. We help import clients and key records when you start."],
+  ["Can we bring our patients from another system?", "Yes. We help import patients, regimens and open stock when you start."],
   ["Is there a contract?", "No. It's month to month, and you can export everything whenever you like."],
 ];
 
@@ -67,80 +75,87 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 function productPage(req, res, { sent = false, error = null, values = {} } = {}, status = 200) {
   const demo = demoUrl();
-  const shot = (name, alt) => html`<figure class="shot"><img src="/ehr/static/product/${name}.jpg?v=2" alt="${alt}" loading="lazy" decoding="async"><figcaption>${alt}</figcaption></figure>`;
+  const shot = (name, alt, cls = "") => html`<figure class="shot ${cls}"><img src="/ehr/static/product/${name}.jpg?v=3" alt="${alt}" loading="lazy" decoding="async"><figcaption>${alt}</figcaption></figure>`;
   const body = html`
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav"><div class="wrap nav__in">
   <a class="brand" href="/software">${PRODUCT.name}</a>
-  <nav aria-label="Main"><a href="#whats-in-it">What's in it</a><a href="#pricing">Pricing</a><a href="#security">Security</a><a href="#questions">Questions</a></nav>
+  <nav aria-label="Main"><a href="#what-it-does">What it does</a><a href="#pricing">Pricing</a><a href="#coming">What's coming</a><a href="#security">HIPAA</a><a href="#questions">Questions</a></nav>
   <div class="nav__cta"><a href="/ehr/login">Sign in</a><a class="btn" href="#demo">Book a demo</a></div>
 </div></header>
 <main id="main">
   <section class="intro"><div class="wrap">
-    <h1>Records for behavioral health clinics that hold up when the auditor calls.</h1>
-    <p class="lede">${PRODUCT.name} keeps notes, treatment plans, check-in, level of care and billing in one place, and checks each note against payer rules before you bill. It was made for outpatient and IOP clinics in Arizona, AHCCCS included.</p>
+    <p class="eyebrow">The EHR for TRT and men's health clinics</p>
+    <h1>Doses, labs and controlled-substance stock in one chart.</h1>
+    <p class="lede">${PRODUCT.name} logs every injection against a lot, tells you who is due today, flags hematocrit and PSA before the next dose, and keeps the Schedule III ledger that an inspector will ask for. Notes, check-in, a patient portal and billing are built in.</p>
     <p class="intro__ctas"><a class="btn btn--lg" href="#demo">Book a 20-minute demo</a>${demo ? html` <a class="link-arrow" href="${demo}" target="_blank" rel="noopener">or open the demo yourself</a>` : ""}</p>
-    ${demo ? html`<p class="small muted">The demo uses made-up clients. Sign in as <code>therapist@example.com</code> with <code>Demo-Password-2026!</code></p>` : ""}
-    ${shot("dashboard", "The dashboard a clinician sees each morning: notes to sign and today's schedule.")}
+    ${demo ? html`<p class="small muted">The demo is a made-up clinic with made-up patients. Sign in as <code>provider@example.com</code> with <code>Demo-Password-2026!</code></p>` : ""}
+    ${shot("dashboard", "The morning dashboard: doses due today, labs overdue, hematocrit and PSA alerts, and stock running low.")}
   </div></section>
 
   <section class="note"><div class="wrap note__in">
     <p class="note__label">Why it exists</p>
     <div>
-      <p>We built ${PRODUCT.name} while running a behavioral health clinic in Arizona. The details came from the work: the 24-hour signature rule, AHCCCS documentation, the front desk at eight in the morning with a full lobby, and the cost of one note that doesn't match the plan.</p>
-      <p>It does fewer things than the big systems, on purpose. What it does, it tries to do the way a clinic actually works.</p>
+      <p>General EHRs treat testosterone as one more prescription. A TRT clinic runs on a weekly rhythm of injections, trough labs and stock counts, and on catching the hematocrit or PSA that should stop the next dose.</p>
+      <p>${PRODUCT.name} does fewer things than the big systems, on purpose, and does those the way a men's health clinic works.</p>
     </div>
   </div></section>
 
-  <section id="whats-in-it" class="section"><div class="wrap">
-    <h2>What's in it</h2>
+  <section id="what-it-does" class="section"><div class="wrap">
+    <h2>What it does</h2>
     <div class="groups">${SECTIONS.map(([g, items]) => html`
       <div class="group"><h3>${g}</h3>
         <dl>${items.map(([t, d]) => html`<div><dt>${t}</dt><dd>${d}</dd></div>`)}</dl></div>`)}</div>
   </div></section>
 
-  <section class="section section--rule"><div class="wrap split">
-    <div><h2>A second read on every note</h2>
-      <p>Press <em>Check insurance compliance</em> on a note and you get findings in plain language: medical necessity, link to the plan, interventions, the client's response, risk, time and coding. Each finding quotes the note and says what to change.</p>
-      <p>For AHCCCS members it applies AMPM 940. It works out units from documented minutes and catches copied notes and late entries. You can also upload a PDF from another system and check that.</p></div>
-    ${shot("compliance", "Compliance findings on a progress note, each one quoting the sentence it refers to.")}
+  <section class="section section--rule" id="screens"><div class="wrap split">
+    <div><h2>Every dose, every lab, on the patient's TRT tab</h2>
+      <p>The regimen, the dose log with lot and site, the next due date and the lab history sit on one page. Trend charts show testosterone against the target band, with hematocrit and PSA limits drawn in.</p>
+      <p>Change the dose and the schedule follows. Put a patient on hold for a high hematocrit and he drops off the due list until you restart him.</p></div>
+    ${shot("dosing", "A patient's TRT tab: regimen, dose log and lab trends.")}
   </div></section>
 
   <section class="section section--rule"><div class="wrap split split--rev">
-    ${shot("roster", "The check-in page during a group session.")}
-    <div><h2>Clients check themselves in</h2>
-      <p>An hour before the visit, the client gets a link by text or email. On their phone, or on the lobby iPad, they confirm their details, photograph a new insurance card, answer the PHQ-9 and GAD-7 and sign consent. Returning clients can check in with one tap.</p>
-      <p>Nothing they change goes into the chart until staff look at it, and a positive safety screen alerts staff straight away.</p></div>
+    ${shot("stock", "Controlled-substance stock: open lots, amounts on hand and expiry dates.")}
+    <div><h2>A stock record that balances</h2>
+      <p>Receive a lot with its NDC, lot number, expiry and invoice. Each dose given or dispensed takes the volume out of that lot, waste needs a witness, and voids leave a trail. The on-hand amount is always the sum of the ledger.</p>
+      <p>Low and expiring lots show on the dashboard, and the full ledger exports as CSV.</p></div>
   </div></section>
 
-  <section class="section section--rule"><div class="wrap split">
-    <div><h2>Level of care, the way programs run</h2>
-      <p>Admit, step down and discharge, and keep authorizations next to the episode they pay for, with days used and the next review date. The census shows who is at each level today. Reviews due in the next three days show up on the dashboard.</p></div>
-    ${shot("census", "The census, grouped by level of care.")}
+  <section class="section section--rule"><div class="wrap split split--phone">
+    <div><h2>Patients check themselves in</h2>
+      <p>A link goes out before the visit, or the patient taps in on the lobby iPad. He confirms his details, photographs a new insurance card, signs consent and scores his symptoms from 0 to 10. Returning patients can check in with one tap.</p>
+      <p>The scores land in the chart next to his labs, so the conversation starts from what changed.</p></div>
+    ${shot("checkin-phone", "Check-in on the patient's phone.", "shot--phone")}
   </div></section>
 
   <section id="pricing" class="section section--tint"><div class="wrap">
     <h2>Pricing</h2>
     <p class="muted">Per clinic, per month. No contract, and a Business Associate Agreement is included.</p>
     <div class="prices-wrap"><table class="prices">
-      <thead><tr><th scope="col"></th>${PLANS.map((p) => html`<th scope="col">${p.name}<span>$${p.price}<small> / month</small></span></th>`)}</tr></thead>
+      <thead><tr><th scope="col"></th>${PLANS.map((p) => html`<th scope="col">${p.name}<span>${p.from ? html`<small>from </small>` : ""}$${p.price}<small> / month</small></span></th>`)}</tr></thead>
       <tbody>
-        <tr><th scope="row">Best for</th>${PLANS.map((p) => html`<td>${p.blurb.replace(/^For /, "").replace(/\.$/, "")}</td>`)}</tr>
+        <tr><th scope="row">Best for</th>${PLANS.map((p) => html`<td>${p.blurb}</td>`)}</tr>
         <tr><th scope="row">Includes</th>${PLANS.map((p) => html`<td><ul>${p.features.map((f) => html`<li>${f}</li>`)}</ul></td>`)}</tr>
       </tbody>
     </table></div>
-    <p class="small muted">Arizona clinics willing to give us feedback in the first months can ask about 60 days free.</p>
   </div></section>
 
-  <section id="security" class="section"><div class="wrap split split--text">
-    <h2>Looking after protected health information</h2>
+  <section id="coming" class="section"><div class="wrap split split--text">
+    <div><h2>What's coming</h2>
+      <p class="muted">These are on the roadmap and not in the product today. We'll tell you when each one ships.</p></div>
+    <ul class="plain">${COMING.map(([t, d]) => html`<li><b>${t}.</b> ${d}</li>`)}</ul>
+  </div></section>
+
+  <section id="security" class="section section--rule"><div class="wrap split split--text">
+    <h2>HIPAA and protected health information</h2>
     <ul class="plain">
-      <li><b>Access by role.</b> Clinicians, front desk, billing and administrators each see what their job needs. Psychotherapy notes stay with the clinician who wrote them.</li>
+      <li><b>A Business Associate Agreement</b> with every clinic.</li>
+      <li><b>Access by role.</b> Prescribers, nurses, front desk, billing and administrators each see what their job needs.</li>
       <li><b>Two-factor sign-in</b> with an authenticator app, automatic sign-out and lockout after repeated failures.</li>
-      <li><b>An audit log that can't be quietly edited.</b> Every view and change is recorded and chained, with alerts for unusual access.</li>
+      <li><b>An audit log that can't be quietly edited.</b> Every view and change is recorded and chained.</li>
       <li><b>Encrypted backups</b>, restore checks and a full export.</li>
-      <li><b>Client rights.</b> Record copies and an accounting of disclosures.</li>
-      <li><b>No clinical details in texts or emails.</b> They carry a link and nothing else.</li>
+      <li><b>No clinical details in texts or emails.</b> Reminders carry a link and nothing else.</li>
     </ul>
   </div></section>
 
@@ -151,7 +166,7 @@ function productPage(req, res, { sent = false, error = null, values = {} } = {},
 
   <section id="demo" class="section section--tint"><div class="wrap demo">
     <div><h2>Book a 20-minute demo</h2>
-      <p>We'll walk through an ordinary day at your clinic: check-in, a progress note and its compliance check, a treatment plan, and billing. Bring the questions your last audit raised.</p></div>
+      <p>We'll walk through a morning at your clinic: the due list, an injection logged against a lot, a lab result that trips the hematocrit alert, a follow-up note and the charges it creates. Bring your stock sheet and your questions.</p></div>
     <form class="demo__form" method="post" action="/software/demo#demo">
       ${sent ? html`<div class="alert alert--success" role="status">Thank you. We'll be in touch within one business day to find a time.</div>` : ""}
       ${error ? html`<div class="alert alert--error" role="alert">${error}</div>` : ""}
@@ -161,9 +176,9 @@ function productPage(req, res, { sent = false, error = null, values = {} } = {},
         <label>Work email <input type="email" name="email" maxlength="160" required value="${values.email || ""}" autocomplete="email"></label>
         <label>Phone <span class="hint">(optional)</span><input type="tel" name="phone" maxlength="40" value="${values.phone || ""}" autocomplete="tel"></label>
         <label>Clinic or organization <input name="organization" maxlength="160" value="${values.organization || ""}" autocomplete="organization"></label>
-        <label>Your role <select name="role">${["", "Owner / CEO", "Clinical director", "Billing / revenue cycle", "Office manager", "Clinician", "Other"].map((r) => html`<option ${r === values.role ? raw("selected") : ""}>${r}</option>`)}</select></label>
-        <label>Number of clinicians <select name="clinicians">${["", "1–5", "6–20", "21–50", "50+"].map((r) => html`<option ${r === values.clinicians ? raw("selected") : ""}>${r}</option>`)}</select></label>
-        <label class="span-all">Anything we should know? <span class="hint">(please leave out any client information)</span><textarea name="message" rows="3" maxlength="2000">${values.message || ""}</textarea></label>
+        <label>Your role <select name="role">${["", "Owner", "Medical director", "Prescriber (MD, DO, NP, PA)", "Nurse / MA", "Office manager", "Billing", "Other"].map((r) => html`<option ${r === values.role ? raw("selected") : ""}>${r}</option>`)}</select></label>
+        <label>Number of staff <select name="clinicians">${["", "1–2", "3–5", "6–20", "20+"].map((r) => html`<option ${r === values.clinicians ? raw("selected") : ""}>${r}</option>`)}</select></label>
+        <label class="span-all">Anything we should know? <span class="hint">(please leave out any patient information)</span><textarea name="message" rows="3" maxlength="2000">${values.message || ""}</textarea></label>
         <label class="hp" aria-hidden="true">Leave this empty <input name="website" tabindex="-1" autocomplete="off"></label>
       </div>
       <button class="btn btn--lg" type="submit">Request a demo</button>`}
@@ -171,19 +186,19 @@ function productPage(req, res, { sent = false, error = null, values = {} } = {},
   </div></section>
 </main>
 <footer class="foot"><div class="wrap foot__in">
-  <span><b>${PRODUCT.name}</b>, records for behavioral health clinics</span>
+  <span><b>${PRODUCT.name}</b>, the EHR for TRT and men's health clinics</span>
   <span><a href="/ehr/login">Sign in</a>${demo ? html` · <a href="${demo}" target="_blank" rel="noopener">Demo</a>` : ""}${salesEmail() ? html` · <a href="mailto:${salesEmail()}">${salesEmail()}</a>` : ""}</span>
-  <span class="muted small">© ${new Date().getFullYear()} ${PRODUCT.name}. Software for clinics; it does not provide medical care. In a crisis, call or text 988.</span>
+  <span class="muted small">© ${new Date().getFullYear()} ${PRODUCT.name}. Software for clinics; it does not provide medical care or medical advice.</span>
 </div></footer>`;
   res.status(status).set("Cache-Control", "no-cache").send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(PRODUCT.name)}: records for behavioral health clinics</title>
-<meta name="description" content="ChartReady keeps notes, treatment plans, check-in, level of care and billing in one place for outpatient and IOP behavioral health clinics, and checks each note against payer rules before you bill.">
+<title>${esc(PRODUCT.name)}: the EHR for TRT and men's health clinics</title>
+<meta name="description" content="ChartReady TRT is the EHR for testosterone replacement and men's health clinics: dose log and injection schedule, hematocrit and PSA alerts, a Schedule III stock ledger, TRT notes, check-in, a patient portal and billing.">
 <meta name="theme-color" content="#f6f5f1">
 <link rel="icon" href="/ehr/static/icons/icon-32.png" type="image/png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/ehr/static/product.css?v=3">
+<link rel="stylesheet" href="/ehr/static/product.css?v=4">
 </head><body>${body}</body></html>`);
 }
 

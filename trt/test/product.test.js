@@ -19,16 +19,26 @@ test("site root: sales page by default, clinic site or EHR by EHR_SITE_MODE", as
   delete process.env.EHR_SITE_MODE;
   const p = await c.get("/software");
   assert.equal(p.status, 200);
-  assert.match(p.text, /ChartReady/);
-  assert.match(p.text, /\$399/);
+  assert.match(p.text, /ChartReady TRT/);
+  assert.match(p.text, /EHR for TRT and men&#39;s health clinics|EHR for TRT and men's health clinics/);
+  for (const price of ["\\$149", "\\$349", "\\$699"]) assert.match(p.text, new RegExp(price));
+  assert.doesNotMatch(p.text, /\$399|\$799/);
   assert.match(p.text, /Book a 20-minute demo/);
+  for (const s of ["Schedule III", "450–600 ng/dL", "96372", "FHIR", "What&#39;s coming|What's coming", "Quest", "EPCS"]) assert.match(p.text, new RegExp(s));
+  // Honest claims: the roadmap items are described as not built yet.
+  assert.match(p.text, /not in the product today/);
+  // No behavioral health leftovers.
+  assert.doesNotMatch(p.text, /AHCCCS|psychotherapy|treatment plan|PHQ-9|behavioral health|\bclient\b/i);
+  // The page shows the four TRT screenshots.
+  const shots = [...p.text.matchAll(/\/ehr\/static\/product\/([a-z-]+\.jpg)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(shots)].sort(), ["checkin-phone.jpg", "dashboard.jpg", "dosing.jpg", "stock.jpg"]);
   assert.equal((await c.get("/api/software")).status, 404);
 });
 
 test("book a demo: validated, saved as a lead, honeypot ignored; admins see leads", async () => {
   const c = t.client();
   assert.equal((await c.post("/software/demo", { name: "", email: "x" })).status, 400);
-  const r = await c.post("/software/demo", { name: "Alex Buyer", email: "alex@exampleclinic.com", organization: "Example Clinic", clinicians: "6–20" });
+  const r = await c.post("/software/demo", { name: "Alex Buyer", email: "alex@exampleclinic.com", organization: "Example Clinic", clinicians: "3–5" });
   assert.equal(r.status, 303);
   assert.match((await c.get("/software?sent=1")).text, /We&#39;ll be in touch|We'll be in touch/);
   await c.post("/software/demo", { name: "Bot", email: "bot@spam.example", website: "http://spam" });
