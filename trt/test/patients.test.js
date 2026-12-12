@@ -141,31 +141,79 @@ test("billing cannot create or edit patients", async () => {
 /* ---------------- overview ---------------- */
 
 test("overview shows clinical data to clinicians and audits the view", async () => {
-  const pid = t.ctx.patients[3]; // Riley Nguyen: seeded meds, dx, allergy
-  t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, status, service_date, signed_at, content)
-    VALUES (?, ?, 'progress', 'signed', ?, datetime('now'), '{"d":"secret progress text"}')`).run(pid, t.ctx.users.provider, today());
-  t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, status, service_date, signed_at)
-    VALUES (?, ?, 'psychotherapy', 'signed', ?, datetime('now'))`).run(pid, t.ctx.users.nurse, today());
+  const pid = makePatient({ first: "Overview", last: "Clinical" });
+  t.db.prepare("INSERT INTO medications (patient_id, name, dose, active) VALUES (?, 'Anastrozole', '0.5 mg', 1)").run(pid);
+  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, status, is_primary) VALUES (?, 'E29.1', 'Testicular hypofunction', 'active', 1)").run(pid);
+  t.db.prepare("INSERT INTO allergies (patient_id, substance, active) VALUES (?, 'Sulfa drugs', 1)").run(pid);
+  t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, format, status, service_date, signed_at, content)
+    VALUES (?, ?, 'trt_visit', 'soap', 'signed', ?, datetime('now'), '{"s":"secret visit text"}')`).run(pid, t.ctx.users.provider, today());
+  t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, format, status, service_date)
+    VALUES (?, ?, 'injection', 'narrative', 'draft', ?)`).run(pid, t.ctx.users.nurse, today());
+  t.db.prepare(`INSERT INTO appointments (patient_id, clinician_id, start_at, end_at, type, modality, status)
+    VALUES (?, ?, ?, ?, 'injection', 'in_person', 'scheduled')`).run(pid, t.ctx.users.nurse, `${addDays(today(), 3)}T10:00`, `${addDays(today(), 3)}T10:15`);
   const c = await t.login("provider");
   const r = await c.get(`/ehr/patients/${pid}`);
   assert.equal(r.status, 200);
-  assert.match(r.text, /Sertraline/);
-  assert.match(r.text, /F33\.1/);
+  assert.match(r.text, /Anastrozole/);
+  assert.match(r.text, /E29\.1/);
   assert.match(r.text, /Sulfa drugs/);
-  assert.match(r.text, /Progress note/);
-  assert.ok(!r.text.includes("secret progress text"));
-  assert.ok(!r.text.includes("Psychotherapy note"), "psychotherapy notes hidden from non-authors");
+  assert.match(r.text, /TRT visit/);
+  assert.ok(!r.text.includes("secret visit text"));
+  assert.ok(!r.text.includes("Injection note"), "drafts are not listed as signed notes");
   assert.match(r.text, /Upcoming appointments/);
+  assert.match(r.text, /Patient portal/);
+  assert.match(r.text, /No portal account/);
+  assert.doesNotMatch(r.text, /AHCCCS ID|AHCCCS health plan|data-ahcccs|Treatment plan|PHQ-9|Level of care/);
   const a = lastAudit("view", "patient");
   assert.equal(a.patient_id, pid);
   assert.equal(a.user_id, c.userId);
+});
 
-  const author = await t.login("nurse");
-  assert.match((await author.get(`/ehr/patients/${pid}`)).text, /Psychotherapy note/);
+test("overview TRT summary: program, last dose, next due, latest labs with alerts, next appointment", async () => {
+  const pid = makePatient({ first: "Summary", last: "Trtcard" });
+  const c = await t.login("provider");
+  let r = await c.get(`/ehr/patients/${pid}`);
+  assert.match(r.text, /TRT summary/);
+  assert.match(r.text, /Not enrolled/);
+  assert.match(r.text, /None recorded/);
+
+  t.db.prepare(`INSERT INTO trt_programs (patient_id, status, medication, dose_mg, route, frequency_days, start_date)
+    VALUES (?, 'active', 'cypionate', 100, 'im', 7, ?)`).run(pid, addDays(today(), -120));
+  t.db.prepare(`INSERT INTO trt_doses (patient_id, given_on, kind, medication, dose_mg, volume_ml) VALUES (?, ?, 'administered', 'cypionate', 100, 0.5)`)
+    .run(pid, addDays(today(), -10));
+  t.db.prepare(`INSERT INTO trt_doses (patient_id, given_on, kind, medication, dose_mg, volume_ml, voided_at, void_reason)
+    VALUES (?, ?, 'administered', 'cypionate', 100, 0.5, datetime('now'), 'entered in error')`).run(pid, addDays(today(), -2));
+  t.db.prepare(`INSERT INTO trt_labs (patient_id, drawn_on, timing, total_t, hematocrit, psa) VALUES (?, ?, 'baseline', 220, 44, 0.8)`).run(pid, addDays(today(), -130));
+  t.db.prepare(`INSERT INTO trt_labs (patient_id, drawn_on, timing, total_t, hematocrit, psa) VALUES (?, ?, 'trough', 380, 55.2, 4.6)`).run(pid, addDays(today(), -20));
+  t.db.prepare(`INSERT INTO appointments (patient_id, clinician_id, start_at, end_at, type, modality, status)
+    VALUES (?, ?, ?, ?, 'follow_up', 'in_person', 'scheduled')`).run(pid, t.ctx.users.provider, `${addDays(today(), 5)}T09:00`, `${addDays(today(), 5)}T09:30`);
+  r = await c.get(`/ehr/patients/${pid}`);
+  const card = r.text.slice(r.text.indexOf('id="trt-summary"'), r.text.indexOf('id="trt-summary"') + 4000);
+  assert.match(card, />Active</);
+  assert.match(card, /Testosterone cypionate injection · 100 mg every 7 days/);
+  assert.match(card, new RegExp(require("../src/views").fmtDate(addDays(today(), -10)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "last non-voided dose");
+  assert.match(card, /Overdue/, "last dose 10 days ago on a 7-day schedule");
+  assert.match(card, /380 ng\/dL/);
+  assert.match(card, /Below target/);
+  assert.match(card, /55\.2%/);
+  assert.match(card, /Above 54%/);
+  assert.match(card, /4\.6 ng\/mL/);
+  assert.match(card, /Above 4</);
+  assert.match(card, /Follow up with Pat Provider/);
+
+  // Front desk and billing never see the TRT card
+  for (const role of ["frontdesk", "billing"]) {
+    const o = await (await t.login(role)).get(`/ehr/patients/${pid}`);
+    assert.doesNotMatch(o.text, /TRT summary/, role);
+    assert.doesNotMatch(o.text, /380 ng/, role);
+  }
 });
 
 test("front desk and billing do not see medications, diagnoses or notes", async () => {
-  const pid = t.ctx.patients[3];
+  const pid = makePatient({ first: "Hidden", last: "Clinical" });
+  t.db.prepare("INSERT INTO medications (patient_id, name, dose, active) VALUES (?, 'Sertraline', '50 mg', 1)").run(pid);
+  t.db.prepare("INSERT INTO diagnoses (patient_id, icd10_code, description, status, is_primary) VALUES (?, 'N52.9', 'Male erectile dysfunction, unspecified', 'active', 1)").run(pid);
+  t.db.prepare("INSERT INTO allergies (patient_id, substance, active) VALUES (?, 'Sulfa drugs', 1)").run(pid);
   for (const role of ["frontdesk", "billing"]) {
     const c = await t.login(role);
     const r = await c.get(`/ehr/patients/${pid}`);
@@ -174,10 +222,10 @@ test("front desk and billing do not see medications, diagnoses or notes", async 
     assert.match(r.text, /Demographics/);
     assert.match(r.text, /Insurance/);
     assert.ok(!r.text.includes("Sertraline"), `${role} must not see meds`);
-    assert.ok(!r.text.includes("F33.1"), `${role} must not see diagnoses`);
+    assert.ok(!r.text.includes("N52.9"), `${role} must not see diagnoses`);
     assert.ok(!r.text.includes("Recent signed notes"), `${role} must not see notes`);
     assert.equal((await c.post(`/ehr/patients/${pid}/medications`, { name: "X" })).status, 403);
-    assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "F41.1" })).status, 403);
+    assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "E29.1" })).status, 403);
   }
 });
 
@@ -305,16 +353,16 @@ test("diagnoses: ICD-10 validation, description fill, single primary, resolve an
   assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "F99.XYZ12" })).status, 400);
   assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "R45.851" })).status, 400, "description required for unknown codes");
 
-  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "f41.1" })).status, 302);
-  const first = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'F41.1'").get(pid);
-  assert.equal(first.description, "Generalized anxiety disorder");
+  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "e29.1" })).status, 302);
+  const first = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'E29.1'").get(pid);
+  assert.equal(first.description, "Testicular hypofunction");
   assert.equal(first.is_primary, 1, "first diagnosis becomes primary");
   assert.equal(lastAudit("create", "diagnosis").entity_id, first.id);
 
-  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "F41.1" })).status, 400, "duplicate active");
+  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "E29.1" })).status, 400, "duplicate active");
 
-  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "F33.1", is_primary: "1", onset_date: "2025-03-01" })).status, 302);
-  const second = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'F33.1'").get(pid);
+  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "G47.33", is_primary: "1", onset_date: "2025-03-01" })).status, 302);
+  const second = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'G47.33'").get(pid);
   const primaries = () => t.db.prepare("SELECT id FROM diagnoses WHERE patient_id = ? AND is_primary = 1").all(pid).map((r) => r.id);
   assert.deepEqual(primaries(), [second.id]);
 
@@ -324,7 +372,8 @@ test("diagnoses: ICD-10 validation, description fill, single primary, resolve an
 
   // Primary listed first on the overview.
   const chart = await c.get(`/ehr/patients/${pid}`);
-  assert.ok(chart.text.indexOf("F41.1") < chart.text.indexOf("F33.1"));
+  const dxTable = chart.text.slice(chart.text.indexOf('id="diagnoses"'));
+  assert.ok(dxTable.indexOf("<strong>E29.1</strong>") < dxTable.indexOf("<strong>G47.33</strong>"));
   assert.match(chart.text, /<select[^>]*name="icd10_code"/);
 
   assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses/${first.id}/resolve`)).status, 302);

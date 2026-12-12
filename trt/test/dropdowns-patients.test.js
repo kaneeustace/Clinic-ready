@@ -45,7 +45,7 @@ test("insurance payer: dropdown of payers; listed and Other values save; Other b
   const c = await t.login("frontdesk");
   const chart = await c.get(`/ehr/patients/${pid}`);
   assert.match(chart.text, selectRe("payer_name"));
-  assert.match(chart.text, /<optgroup label="Arizona Medicaid \(AHCCCS\)">/);
+  assert.match(chart.text, /<optgroup label="Commercial">/);
   assert.match(chart.text, /name="payer_name_other"/);
   assert.doesNotMatch(chart.text, /payer-suggestions/);
 
@@ -53,16 +53,17 @@ test("insurance payer: dropdown of payers; listed and Other values save; Other b
   assert.equal(missing.status, 400);
   assert.match(missing.text, /Payer name is required/);
 
-  const listed = await c.post(`/ehr/patients/${pid}/insurance`, { priority: "primary", payer_name: "Mercy Care", payer_name_other: "" });
+  const listed = await c.post(`/ehr/patients/${pid}/insurance`, { priority: "primary", payer_name: "Aetna", payer_name_other: "" });
   assert.equal(listed.status, 302);
   const other = await c.post(`/ehr/patients/${pid}/insurance`, { priority: "secondary", payer_name: "__other", payer_name_other: "Tiny Local Plan" });
   assert.equal(other.status, 302);
   const names = t.db.prepare("SELECT payer_name FROM insurance_policies WHERE patient_id = ? ORDER BY id").all(pid).map((r) => r.payer_name);
-  assert.deepEqual(names, ["Mercy Care", "Tiny Local Plan"]);
+  assert.deepEqual(names, ["Aetna", "Tiny Local Plan"]);
 
-  // AHCCCS-plan reminder still fires for the listed AHCCCS plan (patient has no AHCCCS ID)
+  // No AHCCCS payer hint or member ID anywhere on the chart
   const after = await c.get(`/ehr/patients/${pid}`);
-  assert.match(after.text, /This looks like an AHCCCS health plan/);
+  assert.doesNotMatch(after.text, /looks like an AHCCCS|AHCCCS ID/);
+  assert.doesNotMatch((await c.get(`/ehr/patients/${pid}/edit`)).text, /name="ahcccs_id"/);
 });
 
 /* ---------------- diagnoses ---------------- */
@@ -72,24 +73,24 @@ test("diagnosis: ICD-10 dropdown; listed code auto-fills description; Other code
   const c = await t.login("nurse");
   const chart = await c.get(`/ehr/patients/${pid}`);
   assert.match(chart.text, selectRe("icd10_code"));
-  assert.match(chart.text, /<option value="F41\.1">F41\.1 · /);
+  assert.match(chart.text, /<option value="E29\.1">E29\.1 · Testicular hypofunction/);
   assert.match(chart.text, /name="icd10_code_other"/);
 
-  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "F41.1", icd10_code_other: "" })).status, 302);
-  const d = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'F41.1'").get(pid);
+  assert.equal((await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "E29.1", icd10_code_other: "" })).status, 302);
+  const d = t.db.prepare("SELECT * FROM diagnoses WHERE patient_id = ? AND icd10_code = 'E29.1'").get(pid);
   assert.ok(d.description && d.description.length > 3, "description filled from the common list");
 
   const badOther = await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "__other", icd10_code_other: "not-a-code", description: "X" });
   assert.equal(badOther.status, 400);
   assert.match(badOther.text, /valid ICD-10 code/);
 
-  const noDesc = await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "__other", icd10_code_other: "R45.851" });
+  const noDesc = await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "__other", icd10_code_other: "E28.39" });
   assert.equal(noDesc.status, 400);
   assert.match(noDesc.text, /Description is required/);
 
-  const ok = await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "__other", icd10_code_other: "r45.851", description: "Suicidal ideations" });
+  const ok = await c.post(`/ehr/patients/${pid}/diagnoses`, { icd10_code: "__other", icd10_code_other: "n50.89", description: "Other specified disorders of the male genital organs" });
   assert.equal(ok.status, 302);
-  assert.equal(t.db.prepare("SELECT description FROM diagnoses WHERE patient_id = ? AND icd10_code = 'R45.851'").get(pid).description, "Suicidal ideations");
+  assert.equal(t.db.prepare("SELECT description FROM diagnoses WHERE patient_id = ? AND icd10_code = 'N50.89'").get(pid).description, "Other specified disorders of the male genital organs");
 });
 
 /* ---------------- medications ---------------- */
@@ -103,7 +104,7 @@ test("medications: route and frequency dropdowns on add and edit; listed and Oth
   assert.match(chart.text, /name="route_other"/);
 
   const add = await c.post(`/ehr/patients/${pid}/medications`, {
-    name: "Sertraline", dose: "50 mg", route: "By mouth (PO)", route_other: "", frequency: "Once daily", frequency_other: "", start_date: today(),
+    name: "Anastrozole", dose: "0.5 mg", route: "By mouth (PO)", route_other: "", frequency: "Once daily", frequency_other: "", start_date: today(),
   });
   assert.equal(add.status, 302);
   const med = t.db.prepare("SELECT * FROM medications WHERE patient_id = ?").get(pid);
@@ -115,7 +116,7 @@ test("medications: route and frequency dropdowns on add and edit; listed and Oth
   assert.match(editPage.text, /<option value="By mouth \(PO\)" selected>/);
 
   const edit = await c.post(`/ehr/patients/${pid}/medications/${med.id}/edit`, {
-    name: "Sertraline", dose: "50 mg", route: "__other", route_other: "Via G-tube", frequency: "__other", frequency_other: "Every 5 days", start_date: today(),
+    name: "Anastrozole", dose: "0.5 mg", route: "__other", route_other: "Via G-tube", frequency: "__other", frequency_other: "Every 5 days", start_date: today(),
   });
   assert.equal(edit.status, 302);
   const row = t.db.prepare("SELECT route, frequency FROM medications WHERE id = ?").get(med.id);
@@ -126,7 +127,7 @@ test("medications: route and frequency dropdowns on add and edit; listed and Oth
   assert.match(again.text, /name="route_other"[^>]*value="Via G-tube"/);
 });
 
-/* ---------------- client check-in ---------------- */
+/* ---------------- patient check-in ---------------- */
 
 async function checkinLink(pid) {
   const appt = Number(t.db.prepare(`INSERT INTO appointments (patient_id, clinician_id, start_at, end_at, type, modality, status)

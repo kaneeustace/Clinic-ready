@@ -8,9 +8,6 @@ const { requirePerm, forbidden } = require("../auth");
 const { can } = require("../permissions");
 const { audit } = require("../audit");
 const { tx, nextMrn } = require("../db");
-// Step 0 stubs: AHCCCS removed (WP-D deletes the callers).
-const isAhcccs = () => false;
-const isAhcccsPlan = () => false;
 const O = require("../options");
 const {
   html, raw, page, chartPage, notFound, csrfField, badge, getPatient, patientName,
@@ -24,43 +21,18 @@ const PAGE_SIZE = 25;
 /* Reference data                                                     */
 /* ------------------------------------------------------------------ */
 
-// Common outpatient behavioral health ICD-10-CM codes (entry aid only; any valid-format code is accepted).
+// Common TRT and men's health ICD-10-CM codes (entry aid only; any valid-format code is accepted).
 const ICD10_COMMON = [
-  ["F32.0", "Major depressive disorder, single episode, mild"],
-  ["F32.1", "Major depressive disorder, single episode, moderate"],
-  ["F32.2", "Major depressive disorder, single episode, severe without psychotic features"],
-  ["F32.9", "Major depressive disorder, single episode, unspecified"],
-  ["F32.A", "Depression, unspecified"],
-  ["F33.0", "Major depressive disorder, recurrent, mild"],
-  ["F33.1", "Major depressive disorder, recurrent, moderate"],
-  ["F33.2", "Major depressive disorder, recurrent severe without psychotic features"],
-  ["F33.9", "Major depressive disorder, recurrent, unspecified"],
-  ["F34.1", "Dysthymic disorder"],
-  ["F31.81", "Bipolar II disorder"],
-  ["F31.9", "Bipolar disorder, unspecified"],
-  ["F41.0", "Panic disorder [episodic paroxysmal anxiety]"],
-  ["F41.1", "Generalized anxiety disorder"],
-  ["F41.9", "Anxiety disorder, unspecified"],
-  ["F40.10", "Social phobia, unspecified"],
-  ["F42.2", "Mixed obsessional thoughts and acts"],
-  ["F43.10", "Post-traumatic stress disorder, unspecified"],
-  ["F43.12", "Post-traumatic stress disorder, chronic"],
-  ["F43.20", "Adjustment disorder, unspecified"],
-  ["F43.21", "Adjustment disorder with depressed mood"],
-  ["F43.22", "Adjustment disorder with anxiety"],
-  ["F43.23", "Adjustment disorder with mixed anxiety and depressed mood"],
-  ["F90.0", "Attention-deficit hyperactivity disorder, predominantly inattentive type"],
-  ["F90.1", "Attention-deficit hyperactivity disorder, predominantly hyperactive type"],
-  ["F90.2", "Attention-deficit hyperactivity disorder, combined type"],
-  ["F90.9", "Attention-deficit hyperactivity disorder, unspecified type"],
-  ["F50.00", "Anorexia nervosa, unspecified"],
-  ["F50.9", "Eating disorder, unspecified"],
-  ["F60.3", "Borderline personality disorder"],
-  ["F10.20", "Alcohol dependence, uncomplicated"],
-  ["F11.20", "Opioid dependence, uncomplicated"],
-  ["F12.20", "Cannabis dependence, uncomplicated"],
-  ["F51.01", "Primary insomnia"],
-  ["Z63.0", "Problems in relationship with spouse or partner"],
+  ["E29.1", "Testicular hypofunction"],
+  ["E23.0", "Hypopituitarism"],
+  ["R68.82", "Decreased libido"],
+  ["N52.9", "Male erectile dysfunction, unspecified"],
+  ["E66.9", "Obesity, unspecified"],
+  ["E78.5", "Hyperlipidemia, unspecified"],
+  ["G47.33", "Obstructive sleep apnea (adult) (pediatric)"],
+  ["D75.1", "Secondary polycythemia"],
+  ["R97.20", "Elevated prostate specific antigen [PSA]"],
+  ["Z79.890", "Hormone replacement therapy"],
 ];
 const ICD10_MAP = new Map(ICD10_COMMON.map(([c, d]) => [c, d]));
 const ICD10_RE = /^[A-TV-Z][0-9][0-9AB](\.[0-9A-TV-Z]{1,4})?$/i;
@@ -70,12 +42,11 @@ const SEX_OPTIONS = [
   { value: "", label: "Not recorded" }, { value: "female", label: "Female" }, { value: "male", label: "Male" },
   { value: "intersex", label: "Intersex" }, { value: "unknown", label: "Unknown / declined" },
 ];
-// Administrative gender as reported on AHCCCS member demographics / 837 claims (M/F/U).
+// Administrative gender as reported on 837 claims (M/F/U).
 const GENDER_OPTIONS = [
   { value: "", label: "Not recorded" }, { value: "F", label: "Female" }, { value: "M", label: "Male" }, { value: "U", label: "Unknown / not specified" },
 ];
-const AHCCCS_ID_RE = /^[A-Z]\d{8}$/;
-// Race and ethnicity use the federal (OMB) categories so they map to US Core / USCDI. Optional; clients may decline.
+// Race and ethnicity use the federal (OMB) categories so they map to US Core / USCDI. Optional; patients may decline.
 const RACE_OPTIONS = [
   { value: "", label: "Not recorded" }, { value: "1002-5", label: "American Indian or Alaska Native" }, { value: "2028-9", label: "Asian" },
   { value: "2054-5", label: "Black or African American" }, { value: "2076-8", label: "Native Hawaiian or Other Pacific Islander" },
@@ -90,7 +61,7 @@ const LANGUAGE_OPTIONS = [
   { value: "vi", label: "Vietnamese" }, { value: "zh", label: "Chinese" }, { value: "ar", label: "Arabic" }, { value: "tl", label: "Tagalog" },
   { value: "ase", label: "American Sign Language" }, { value: "other", label: "Other" },
 ];
-// Payer names for the insurance form come from O.PAYERS (src/options.js; AHCCCS plans there match src/payers.js).
+// Payer names for the insurance form come from O.PAYERS (src/options.js).
 // ICD-10 dropdown: "CODE · description", value = code.
 const ICD10_CHOICES = ICD10_COMMON.map(([c, d]) => ({ value: c, label: `${c} · ${d}` }));
 const CONTACT_OPTIONS = [
@@ -141,7 +112,7 @@ function clinicianOptions(db, currentId) {
 
 const PATIENT_FIELDS = ["first_name", "last_name", "preferred_name", "dob", "sex_at_birth", "gender_identity", "pronouns",
   "phone", "email", "address_line1", "address_line2", "city", "state", "zip", "preferred_contact", "emergency_name",
-  "emergency_relation", "emergency_phone", "primary_clinician_id", "status", "ahcccs_id", "gender", "race", "ethnicity", "language"];
+  "emergency_relation", "emergency_phone", "primary_clinician_id", "status", "gender", "race", "ethnicity", "language"];
 
 /** Validate the patient form. Returns { values (for re-render), errors, data (for DB) }. */
 function validatePatient(db, body, { current = null } = {}) {
@@ -168,8 +139,6 @@ function validatePatient(db, body, { current = null } = {}) {
   else if (values.dob > today()) errors.dob = "Date of birth can't be in the future.";
   else if (values.dob < "1900-01-01") errors.dob = "Date of birth must be after 1900.";
 
-  values.ahcccs_id = values.ahcccs_id.replace(/\s+/g, "").toUpperCase();
-  if (values.ahcccs_id && !AHCCCS_ID_RE.test(values.ahcccs_id)) errors.ahcccs_id = "AHCCCS ID is a letter followed by 8 digits, e.g. A12345678.";
   values.gender = values.gender.toUpperCase();
   if (values.gender && !GENDER_OPTIONS.some((o) => o.value === values.gender)) errors.gender = "Choose an option from the list.";
   if (values.sex_at_birth && !SEX_OPTIONS.some((o) => o.value === values.sex_at_birth)) errors.sex_at_birth = "Choose an option from the list.";
@@ -219,7 +188,7 @@ function validatePatient(db, body, { current = null } = {}) {
     preferred_contact: orNull(values.preferred_contact), ok_voicemail: values.ok_voicemail ? 1 : 0,
     emergency_name: orNull(values.emergency_name), emergency_relation: orNull(values.emergency_relation),
     emergency_phone: orNull(values.emergency_phone), primary_clinician_id: clinicianId, status: values.status,
-    ahcccs_id: orNull(values.ahcccs_id), gender: orNull(values.gender),
+    gender: orNull(values.gender),
     race: orNull(values.race), ethnicity: orNull(values.ethnicity), language: orNull(values.language),
   };
   return { values, errors, data };
@@ -312,11 +281,10 @@ function patientForm(req, { values, errors, patient = null, duplicate = null }) 
           ${selectField(f, "sex_at_birth", "Sex assigned at birth", SEX_OPTIONS)}
           ${choiceField(f, "gender_identity", "Gender identity", O.GENDER_IDENTITIES, { placeholder: "Not recorded" })}
           ${choiceField(f, "pronouns", "Pronouns", O.PRONOUNS, { placeholder: "Not recorded" })}
-          ${selectField(f, "gender", "Gender (claims / AHCCCS demographics)", GENDER_OPTIONS)}
+          ${selectField(f, "gender", "Gender (claims)", GENDER_OPTIONS)}
           ${selectField(f, "race", "Race", RACE_OPTIONS)}
           ${selectField(f, "ethnicity", "Ethnicity", ETHNICITY_OPTIONS)}
           ${selectField(f, "language", "Preferred language", LANGUAGE_OPTIONS)}
-          ${field(f, "ahcccs_id", "AHCCCS ID", { hint: "Arizona Medicaid member ID, e.g. A12345678. Turns on AHCCCS documentation and billing rules.", attrs: 'maxlength="12" autocomplete="off"' })}
         </div>
       </fieldset>
       <fieldset>
@@ -591,21 +559,20 @@ function renderOverview(req, res, patient, state = null, status = 200) {
     notes = db.prepare(
       `SELECT n.id, n.type, n.service_date, n.signed_at, us.name AS author_name
        FROM notes n JOIN users us ON us.id = n.author_id
-       WHERE n.patient_id = ? AND n.status = 'signed' AND (n.type <> 'psychotherapy' OR n.author_id = ?)
-       ORDER BY COALESCE(n.service_date, substr(n.signed_at,1,10)) DESC, n.id DESC LIMIT 5`).all(pid, u.id);
+       WHERE n.patient_id = ? AND n.status = 'signed'
+       ORDER BY COALESCE(n.service_date, substr(n.signed_at,1,10)) DESC, n.id DESC LIMIT 5`).all(pid);
   }
 
   audit(req, "view", "patient", pid, pid);
 
   const dash = html`<span class="muted">Not recorded</span>`;
-  const ahcccs = isAhcccs(db, pid);
   const addr = [patient.address_line1, patient.address_line2,
     [patient.city, [patient.state, patient.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")].filter(Boolean);
 
   /* --- Demographics & contact --- */
   const demographics = html`
     <section class="card" aria-labelledby="demo-h">
-      <div class="card__head"><h2 id="demo-h">Demographics${ahcccs ? html` <span class="pill" title="AHCCCS (Arizona Medicaid) documentation and billing rules apply">AHCCCS</span>` : ""}</h2>
+      <div class="card__head"><h2 id="demo-h">Demographics</h2>
         ${canPtWrite ? html`<a class="btn btn--sm" href="/ehr/patients/${pid}/edit">Edit</a>` : ""}</div>
       <dl class="facts">
         <dt>Legal name</dt><dd>${patient.first_name} ${patient.last_name}</dd>
@@ -618,7 +585,6 @@ function renderOverview(req, res, patient, state = null, status = 200) {
         <dt>Gender identity</dt><dd>${patient.gender_identity || dash}</dd>
         <dt>Pronouns</dt><dd>${patient.pronouns || dash}</dd>
         <dt>Gender (claims)</dt><dd>${patient.gender ? (GENDER_OPTIONS.find((o) => o.value === patient.gender) || {}).label || patient.gender : dash}</dd>
-        ${patient.ahcccs_id ? html`<dt>AHCCCS ID</dt><dd>${patient.ahcccs_id}</dd>` : ""}
         <dt>MRN</dt><dd>${patient.mrn}</dd>
         <dt>Primary clinician</dt><dd>${clinician ? `${clinician.name}${clinician.credentials ? `, ${clinician.credentials}` : ""}` : html`<span class="muted">Unassigned</span>`}</dd>
         <dt>Status</dt><dd>${badge(patient.status)}</dd>
@@ -649,8 +615,6 @@ function renderOverview(req, res, patient, state = null, status = 200) {
   const insurance = html`
     <section class="card" id="insurance" aria-labelledby="ins-h">
       <div class="card__head"><h2 id="ins-h">Insurance</h2></div>
-      ${!ahcccs && policies.some((p) => isAhcccsPlan(p.payer_name)) ? html`<div class="alert alert--warn" role="note">This looks like an AHCCCS health plan.
-        ${canPtWrite ? html`<a href="/ehr/patients/${pid}/edit">Add the client's AHCCCS ID</a>` : "Add the client's AHCCCS ID"} to turn on the AHCCCS note, plan and billing fields.</div>` : ""}
       ${policies.length ? html`
         <div class="table-wrap"><table class="table">
           <thead><tr><th scope="col">Priority</th><th scope="col">Payer</th><th scope="col">Member ID</th><th scope="col">Group</th><th scope="col">Subscriber</th><th scope="col" class="num">Copay</th>${canPtWrite ? html`<th scope="col"><span class="visually-hidden">Actions</span></th>` : ""}</tr></thead>
@@ -676,7 +640,7 @@ function renderOverview(req, res, patient, state = null, status = 200) {
             ${errorSummary(insF.errors)}
             <div class="form-grid">
               ${selectField(insF, "priority", "Priority", [{ value: "primary", label: "Primary" }, { value: "secondary", label: "Secondary" }], { required: true })}
-              ${choiceField(insF, "payer_name", "Payer name", O.PAYERS, { required: true, hint: "Pick from the list (AHCCCS health plans are listed), or choose Other and type it." })}
+              ${choiceField(insF, "payer_name", "Payer name", O.PAYERS, { required: true, hint: "Pick from the list, or choose Other and type it." })}
               ${field(insF, "member_id", "Member ID", { attrs: 'maxlength="60"' })}
               ${field(insF, "group_number", "Group number", { attrs: 'maxlength="60"' })}
               ${field(insF, "subscriber_name", "Subscriber name", { attrs: 'maxlength="120"' })}
@@ -758,7 +722,7 @@ function renderOverview(req, res, patient, state = null, status = 200) {
             ${csrfField(req)}
             ${errorSummary(dxF.errors)}
             <div class="form-grid">
-              ${choiceField(dxF, "icd10_code", "ICD-10 code", ICD10_CHOICES, { required: true, hint: "Pick a common code, or choose Other and type the code, e.g. F41.1." })}
+              ${choiceField(dxF, "icd10_code", "ICD-10 code", ICD10_CHOICES, { required: true, hint: "Pick a common code, or choose Other and type the code, e.g. E29.1." })}
               ${field(dxF, "description", "Description", { hint: "Left blank, filled from the common code list when possible.", attrs: 'maxlength="200"' })}
               ${field(dxF, "onset_date", "Onset date", { type: "date", attrs: `max="${today()}"` })}
               <label class="check"><input type="checkbox" name="is_primary" value="1" ${dxF.values.is_primary ? raw("checked") : ""}> Primary diagnosis</label>
@@ -821,9 +785,23 @@ function renderOverview(req, res, patient, state = null, status = 200) {
       <div class="card__head"><h2 id="notes-h">Recent signed notes</h2><a class="btn btn--sm" href="/ehr/patients/${pid}/notes">All notes</a></div>
       ${notes.length ? html`
         <ul class="list-plain">${notes.map((n) => html`
-          <li><a href="/ehr/notes/${n.id}"><strong>${humanize(n.type)} note</strong></a> · ${fmtDate(n.service_date || n.signed_at)} <span class="muted small">by ${n.author_name}</span></li>`)}</ul>`
+          <li><a href="/ehr/notes/${n.id}"><strong>${NOTE_LABEL[n.type] || `${humanize(n.type)} note`}</strong></a> · ${fmtDate(n.service_date || n.signed_at)} <span class="muted small">by ${n.author_name}</span></li>`)}</ul>`
         : html`<p class="muted">No signed notes yet.</p>`}
     </section>` : "";
+
+  /* --- TRT summary (clinical staff) --- */
+  const trtCard = clinical ? trtSummaryCard(db, patient, upcoming && upcoming.length ? upcoming[0] : nextAppointment(db, pid, now)) : "";
+
+  /* --- Patient portal status --- */
+  const portalAcct = db.prepare("SELECT active, last_login_at FROM portal_accounts WHERE patient_id = ?").get(pid);
+  const portalInvite = portalAcct ? null : db.prepare("SELECT expires_at FROM portal_tokens WHERE patient_id = ? AND kind = 'invite' AND used_at IS NULL AND expires_at > datetime('now') ORDER BY created_at DESC LIMIT 1").get(pid);
+  const portalCard = html`
+    <section class="card" aria-labelledby="portal-h">
+      <div class="card__head"><h2 id="portal-h">Patient portal</h2><a class="btn btn--sm" href="/ehr/patients/${pid}/portal">Portal</a></div>
+      <p>${portalAcct ? (portalAcct.active ? html`<span class="badge badge--good">Active</span> ${portalAcct.last_login_at ? html`<span class="muted small">last signed in ${fmtDate(portalAcct.last_login_at.slice(0, 10))}</span>` : html`<span class="muted small">not signed in yet</span>`}` : html`<span class="badge badge--muted">Access turned off</span>`)
+        : portalInvite ? html`<span class="badge badge--info">Invited</span> <span class="muted small">invitation open until ${fmtDate(portalInvite.expires_at.slice(0, 10))}</span>`
+        : html`<span class="muted">No portal account.</span>`}</p>
+    </section>`;
 
   // Patient rights (records.js): right of access + accounting of disclosures.
   const recordsCard = clinical ? html`
@@ -837,16 +815,75 @@ function renderOverview(req, res, patient, state = null, status = 200) {
     </section>` : "";
 
   res.status(status).send(chartPage(req, patient, "overview", html`
-    ${ahcccs ? html`<p class="row" data-ahcccs><span class="pill">AHCCCS</span> <span class="small muted">Arizona Medicaid member${patient.ahcccs_id ? ` · ID ${patient.ahcccs_id}` : ""}. AHCCCS documentation, service plan and billing rules apply.</span></p>` : ""}
+    ${trtCard}
     <div class="grid grid--2">${demographics}${contact}</div>
     ${allergyCard}
     ${dxCard}
     ${medCard}
     ${insurance}
     <div class="grid grid--2">${apptCard}${notesCard}</div>
-    ${recordsCard}`));
+    <div class="grid grid--2">${portalCard}${recordsCard}</div>`));
 }
 
+
+/* ------------------------------------------------------------------ */
+/* TRT summary card (overview)                                        */
+/* ------------------------------------------------------------------ */
+
+const NOTE_LABEL = {
+  trt_intake: "TRT intake", trt_visit: "TRT visit", visit: "Visit note", injection: "Injection note",
+  lab_review: "Lab review", contact: "Contact note", discharge: "Stop therapy / discharge",
+};
+const PROGRAM_TONE = { evaluating: "info", active: "good", paused: "warn", stopped: "muted" };
+const num = (n, d = 1) => (n == null ? "" : String(Math.round(n * 10 ** d) / 10 ** d));
+
+function nextAppointment(db, pid, now) {
+  return db.prepare(`SELECT a.*, us.name AS clinician_name FROM appointments a JOIN users us ON us.id = a.clinician_id
+    WHERE a.patient_id = ? AND a.start_at >= ? AND a.status IN ('scheduled','checked_in') ORDER BY a.start_at LIMIT 1`).get(pid, now) || null;
+}
+
+/** Latest value of one lab with an alert badge against the clinic's TRT thresholds. */
+function labCell(labs, key, s) {
+  const row = labs.find((l) => l[key] != null);
+  if (!row) return html`<span class="muted">None</span>`;
+  const v = row[key];
+  let flag = "";
+  if (key === "total_t" && v < s.t_low) flag = html` <span class="badge badge--warn">Below target</span>`;
+  else if (key === "total_t" && v > s.t_high) flag = html` <span class="badge badge--warn">Above target</span>`;
+  else if (key === "hematocrit" && v > s.hct_max) flag = html` <span class="badge badge--bad">Above ${num(s.hct_max)}%</span>`;
+  else if (key === "psa" && v > s.psa_max) flag = html` <span class="badge badge--bad">Above ${num(s.psa_max)}</span>`;
+  const shown = key === "total_t" ? `${num(v, 0)} ng/dL` : key === "hematocrit" ? `${num(v)}%` : `${num(v, 2)} ng/mL`;
+  return html`<strong>${shown}</strong>${flag} <span class="muted small">${fmtDate(row.drawn_on)}</span>`;
+}
+
+function trtSummaryCard(db, patient, nextAppt) {
+  const trt = require("./trt");
+  const pid = patient.id;
+  const prog = trt.program(db, pid);
+  const labs = trt.labsFor(db, pid);
+  const last = trt.lastDose(db, pid);
+  const s = trt.settings(db);
+  const due = trt.nextDoseDue(prog, last);
+  const med = prog ? (trt.MEDICATIONS.find((m) => m.value === prog.medication) || { label: humanize(prog.medication) }).label : "";
+  const t = today();
+  return html`
+    <section class="card" id="trt-summary" aria-labelledby="trt-h">
+      <div class="card__head"><h2 id="trt-h">TRT summary</h2><a class="btn btn--sm" href="/ehr/patients/${pid}/trt">TRT tab</a></div>
+      <div class="grid grid--2">
+        <dl class="facts">
+          <dt>Program</dt><dd>${prog ? html`<span class="badge badge--${PROGRAM_TONE[prog.status] || "muted"}">${humanize(prog.status)}</span> ${med}${prog.dose_mg != null ? ` · ${num(prog.dose_mg, 2)} mg` : ""}${prog.frequency_days ? ` every ${prog.frequency_days} days` : ""}` : html`<span class="muted">Not enrolled</span>`}</dd>
+          <dt>Last dose</dt><dd>${last ? html`${fmtDate(last.given_on)} <span class="muted small">${last.kind === "dispensed" ? "dispensed" : "given in clinic"}${last.dose_mg != null ? ` · ${num(last.dose_mg, 2)} mg` : ""}</span>` : html`<span class="muted">None recorded</span>`}</dd>
+          <dt>Next dose due</dt><dd>${due ? html`${fmtDate(due)}${due < t ? html` <span class="badge badge--bad">Overdue</span>` : due === t ? html` <span class="badge badge--warn">Today</span>` : ""}` : html`<span class="muted">Not scheduled</span>`}</dd>
+          <dt>Next appointment</dt><dd>${nextAppt ? html`${fmtDateTime(nextAppt.start_at)} <span class="muted small">${humanize(nextAppt.type)} with ${nextAppt.clinician_name}</span>` : html`<span class="muted">None scheduled</span>`}</dd>
+        </dl>
+        <dl class="facts">
+          <dt>Total testosterone</dt><dd>${labCell(labs, "total_t", s)}</dd>
+          <dt>Hematocrit</dt><dd>${labCell(labs, "hematocrit", s)}</dd>
+          <dt>PSA</dt><dd>${labCell(labs, "psa", s)}</dd>
+        </dl>
+      </div>
+    </section>`;
+}
 
 /** Prescriber dropdown: active users who can prescribe, labelled "Name, credentials" (the saved text). Outside prescribers use Other. */
 function prescriberOptions(db) {
@@ -1117,7 +1154,7 @@ router.post("/patients/:id/diagnoses", requirePerm("clinical:write"), (req, res)
   const values = { icd10_code: code.replace(/\s+/g, "").toUpperCase(), description: str(b.description), onset_date: str(b.onset_date), is_primary: b.is_primary ? "1" : "" };
   const errors = {};
   if (!values.icd10_code) errors.icd10_code = "ICD-10 code is required.";
-  else if (!ICD10_RE.test(values.icd10_code)) errors.icd10_code = "Enter a valid ICD-10 code, e.g. F41.1.";
+  else if (!ICD10_RE.test(values.icd10_code)) errors.icd10_code = "Enter a valid ICD-10 code, e.g. E29.1.";
   if (!values.description && ICD10_MAP.has(values.icd10_code)) values.description = ICD10_MAP.get(values.icd10_code);
   if (!values.description && !errors.icd10_code) errors.description = "Description is required for codes not in the common list.";
   checkLen(errors, values, "description", "Description", 200);
