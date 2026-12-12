@@ -129,22 +129,22 @@ test("portal: finishing one link (invite) burns every other open invite/reset li
   assert.equal(again.status, 410);
 });
 
-/* 4. Psychotherapy notes stay out of the billing record. */
-test("billing: other clinicians' psychotherapy notes aren't listed on, or linkable to, a charge", async () => {
-  const pid = t.ctx.patients[0];
+/* 4. A charge can only be linked to a note on the same patient's chart. */
+test("billing: another patient's note isn't listed on, or linkable to, a charge", async () => {
+  const [pid, other] = t.ctx.patients;
   const noteId = Number(t.db.prepare(`INSERT INTO notes (patient_id, author_id, type, format, content, status, service_date, signed_at, signed_by)
-    VALUES (?, ?, 'psychotherapy', 'narrative', '{"narrative":"private process note"}', 'signed', date('now'), datetime('now'), ?)`)
-    .run(pid, t.ctx.users.nurse, t.ctx.users.nurse).lastInsertRowid);
+    VALUES (?, ?, 'trt_visit', 'narrative', '{"assessment":"OTHER-PATIENT-NOTE"}', 'signed', date('now'), datetime('now'), ?)`)
+    .run(other, t.ctx.users.nurse, t.ctx.users.nurse).lastInsertRowid);
   const billing = await t.login("billing");
   const form = await billing.get(`/ehr/patients/${pid}/charges/new`);
   assert.equal(form.status, 200);
   const sel = form.text.match(/<select name="note_id"[\s\S]*?<\/select>/);
   assert.ok(sel, "supporting-note dropdown present");
   assert.doesNotMatch(sel[0], new RegExp(`value="${noteId}"`));
-  assert.doesNotMatch(sel[0], /Psychotherapy/);
-  const r = await billing.post(`/ehr/patients/${pid}/charges`, { date_of_service: "2026-01-05", cpt_code: "90837", note_id: String(noteId) });
+  const r = await billing.post(`/ehr/patients/${pid}/charges`, { date_of_service: "2026-01-05", cpt_code: "99213", note_id: String(noteId) });
   assert.equal(r.status, 400);
   assert.match(r.text, /Choose a note that belongs to this patient/);
+  assert.equal(t.db.prepare("SELECT COUNT(*) AS n FROM charges WHERE note_id = ?").get(noteId).n, 0);
 });
 
 /* 5. CSV exports neutralise formulas, including tab/CR-prefixed ones. */
