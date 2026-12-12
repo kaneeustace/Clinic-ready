@@ -29,9 +29,12 @@ test("site root: sales page by default, clinic site or EHR by EHR_SITE_MODE", as
   assert.match(p.text, /not in the product today/);
   // No behavioral health leftovers.
   assert.doesNotMatch(p.text, /AHCCCS|psychotherapy|treatment plan|PHQ-9|behavioral health|\bclient\b/i);
-  // The page shows the four TRT screenshots.
+  // Screenshots referenced on the page exist; the old ones are gone.
+  const fs = require("node:fs"), path = require("node:path");
   const shots = [...p.text.matchAll(/\/ehr\/static\/product\/([a-z-]+\.jpg)/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(shots)].sort(), ["checkin-phone.jpg", "dashboard.jpg", "dosing.jpg", "stock.jpg"]);
+  for (const f of shots) assert.ok(fs.existsSync(path.join(__dirname, "..", "public", "product", f)), f);
+  for (const f of ["chart.jpg", "compliance.jpg"]) assert.ok(!fs.existsSync(path.join(__dirname, "..", "public", "product", f)), f);
   assert.equal((await c.get("/api/software")).status, 404);
 });
 
