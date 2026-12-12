@@ -12,8 +12,8 @@ beforeEach(() => requests.__resetRateLimit());
 const valid = (extra = {}) => ({
   first_name: "  Avery ", last_name: "Fixture", preferred_name: "", date_of_birth: "1990-05-06",
   phone: "(555) 010-3001", email: "avery.fixture@example.com", contact_method: "text", voicemail_ok: "yes",
-  care_for: "myself", service: "individual-therapy", visit_preference: "in-person", insurance_provider: "Demo Plan",
-  referral_source: "search", reason: "Testing the form.", consent: "yes", website: "", ...extra,
+  service: "low-t-symptoms", preferred_time: "weekday-morning", insurance_provider: "Demo Plan",
+  how_heard: "search", reason: "Testing the form.", consent: "yes", website: "", ...extra,
 });
 const latest = () => t.db.prepare("SELECT * FROM appointment_requests ORDER BY id DESC").get();
 const count = () => t.db.prepare("SELECT COUNT(*) AS n FROM appointment_requests").get().n;
@@ -29,8 +29,10 @@ test("public JSON submit stores a mapped, trimmed request", async () => {
   assert.equal(row.dob, "1990-05-06");
   assert.equal(row.ok_voicemail, "yes");
   assert.equal(row.insurance, "Demo Plan");
-  assert.equal(row.service, "individual_therapy");
-  assert.equal(row.visit_preference, "in_person");
+  assert.equal(row.service, "low_t_symptoms");
+  assert.equal(row.visit_preference, "weekday_morning");
+  assert.equal(row.referral_source, "search");
+  assert.equal(row.care_for, null);
   assert.equal(row.preferred_name, null);
   assert.equal(row.status, "new");
   assert.ok(row.ip);
@@ -41,7 +43,7 @@ test("public urlencoded HTML form post redirects 303", async () => {
   const r = await t.client().request("POST", "/api/appointment-requests", valid({ last_name: "FormCase" }),
     { headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" } });
   assert.equal(r.status, 303);
-  assert.equal(r.location, "/contact.html?submitted=1");
+  assert.equal(r.location, "/request?submitted=1");
   assert.equal(latest().last_name, "FormCase");
 });
 
@@ -60,6 +62,9 @@ test("validation errors return 400 with field messages and store nothing", async
     [{ consent: "" }, "consent"],
     [{ reason: "x".repeat(1001) }, "reason"],
     [{ service: "brain-surgery" }, "service"],
+    [{ service: "" }, "service"],
+    [{ preferred_time: "midnight" }, "visit_preference"],
+    [{ how_heard: "carrier-pigeon" }, "referral_source"],
     [{ date_of_birth: "2999-01-01" }, "dob"],
   ];
   for (const [extra, field] of cases) {
@@ -218,4 +223,85 @@ test("convert without a DOB asks for one", async () => {
   const row = t.db.prepare("SELECT * FROM appointment_requests WHERE id=?").get(id);
   assert.ok(row.patient_id);
   assert.equal(row.dob, "1985-01-02");
+});
+
+/* ---------------- public "Request a consult" page ---------------- */
+
+// src/app.js does not mount pageRouter yet (the integrator adds `app.use("/request", noStore, require("./routes/requests").pageRouter)`),
+// so these tests mount it on a small app the same way, next to the public API.
+async function publicApp() {
+  const express = require("express");
+  const app = express();
+  app.use((req, res, next) => { req.db = t.db; next(); });
+  app.use(express.urlencoded({ extended: false, limit: "200kb" }));
+  app.use("/request", requests.pageRouter);
+  app.use("/api", requests.publicRouter);
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const form = (path, body) => fetch(base + path, { method: "POST", redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html" }, body: new URLSearchParams(body).toString() });
+  return { base, form, stop: () => new Promise((r) => server.close(r)) };
+}
+
+test("consult request page: TRT wording, reason/time/how-heard dropdowns, honeypot, no BH wording", async () => {
+  const p = await publicApp();
+  try {
+    const r = await fetch(p.base + "/request");
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    assert.match(text, /<h1>Request a consult<\/h1>/);
+    assert.match(text, /action="\/api\/appointment-requests"/);
+    for (const v of ["low_t_symptoms", "on_trt_transfer", "ed", "weight", "other"]) assert.match(text, new RegExp(`<select name="service"[\\s\\S]*value="${v}"`));
+    assert.match(text, /Already on TRT and want to transfer care/);
+    assert.match(text, /Erectile dysfunction \(ED\)/);
+    assert.match(text, /Weight management/);
+    assert.match(text, /name="preferred_time"/);
+    assert.match(text, /name="how_heard"/);
+    assert.match(text, /name="website" tabindex="-1"/);
+    assert.doesNotMatch(text, /therapy|psychiatry|988|Suicide|crisis line|counsel/i);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.doesNotMatch(text, /<script>/, "no inline script");
+  } finally { await p.stop(); }
+});
+
+test("consult request page: form post saves, redirects to the thank-you page; errors re-render with values", async () => {
+  const p = await publicApp();
+  try {
+    const bad = await p.form("/api/appointment-requests", { first_name: "Riley", last_name: "", phone: "(555) 010-4444", service: "ed", consent: "yes" });
+    assert.equal(bad.status, 400);
+    const bt = await bad.text();
+    assert.match(bt, /Last name is required/);
+    assert.match(bt, /name="first_name" value="Riley"/);
+    assert.match(bt, /<option value="ed" selected>/);
+
+    const n = count();
+    const ok = await p.form("/api/appointment-requests", { first_name: "Riley", last_name: "Webform", phone: "(555) 010-4444", contact_method: "text",
+      voicemail_ok: "yes", preferred_time: "saturday", service: "on_trt_transfer", reason: "On 100 mg weekly elsewhere.", how_heard: "podcast_radio", consent: "yes", website: "" });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get("location"), "/request?submitted=1");
+    assert.equal(count(), n + 1);
+    const row = latest();
+    assert.deepEqual([row.last_name, row.service, row.visit_preference, row.referral_source, row.ok_voicemail], ["Webform", "on_trt_transfer", "saturday", "podcast_radio", "yes"]);
+    const thanks = await (await fetch(p.base + "/request?submitted=1")).text();
+    assert.match(thanks, /We got your request/);
+
+    // Honeypot: thank-you redirect, nothing stored
+    const spam = await p.form("/api/appointment-requests", { first_name: "Bot", last_name: "Spam", phone: "(555) 010-4445", service: "ed", consent: "yes", website: "http://spam.example" });
+    assert.equal(spam.status, 303);
+    assert.equal(count(), n + 1);
+  } finally { await p.stop(); }
+});
+
+test("staff inbox shows reason, preferred time and how they heard with readable labels", async () => {
+  await t.client().post("/api/appointment-requests", valid({ last_name: "Labelcase", service: "weight", preferred_time: "weekday_evening", how_heard: "friend_family" }), { json: true });
+  const id = latest().id;
+  const c = await t.login("frontdesk");
+  const list = await c.get("/ehr/requests");
+  assert.match(list.text, /Consult requests/);
+  assert.match(list.text, /Weekday evenings/);
+  const d = await c.get(`/ehr/requests/${id}`);
+  assert.match(d.text, /Weight management/);
+  assert.match(d.text, /Weekday evenings/);
+  assert.match(d.text, /Friend or family/);
+  assert.doesNotMatch(d.text, /Care is for|Main concern/);
 });

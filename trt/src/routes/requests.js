@@ -1,15 +1,20 @@
 "use strict";
 /*
- * Website appointment requests.
- *   publicRouter (mounted at /api, no session):  POST /api/appointment-requests
- *   router       (mounted at /ehr, login+CSRF):  GET /requests, GET/POST /requests/:id, POST /requests/:id/convert
+ * Website consult requests ("Request a consult").
+ *   pageRouter   (mounted at /request, no session):  GET /request          the public form (and ?submitted=1 thank-you)
+ *   publicRouter (mounted at /api, no session):      POST /api/appointment-requests
+ *   router       (mounted at /ehr, login+CSRF):      GET /requests, GET/POST /requests/:id, POST /requests/:id/convert
+ *
+ * Column use (appointment_requests): service = main reason (dropdown), visit_preference = preferred time,
+ * reason = optional free text, referral_source = how they heard about us.
+ * Spam protection: per-IP rate limit, a hidden honeypot field, the global same-origin check, and length caps.
  */
 const express = require("express");
 const { requirePerm } = require("../auth");
 const { audit } = require("../audit");
 const { tx, nextMrn } = require("../db");
-const O = require("../options");
-const { html, page, csrfField, badge, select, notFound, humanize, fmtDate, fmtTimestamp, patientName, today } = require("../views");
+const { getClinic } = require("../clinic");
+const { html, raw, page, csrfField, badge, select, notFound, humanize, fmtDate, fmtTimestamp, patientName, today } = require("../views");
 
 /* ------------------------------------------------------------------ */
 /* Shared helpers                                                      */
@@ -17,31 +22,54 @@ const { html, page, csrfField, badge, select, notFound, humanize, fmtDate, fmtTi
 const STATUSES = ["new", "contacted", "scheduled", "closed"];
 const FILTERS = ["open", "new", "contacted", "scheduled", "closed", "all"];
 
-// Allowed values for choice fields (contact.html values, hyphens normalized to underscores).
+// Allowed values for choice fields (hyphens normalized to underscores).
 const CHOICES = {
   contact_method: ["phone", "text", "email"],
   ok_voicemail: ["yes", "no"],
-  care_for: ["myself", "my_child", "partner_and_me", "my_family"],
-  service: ["individual_therapy", "psychiatry", "couples_family", "teen_young_adult", "group", "not_sure"],
-  visit_preference: ["in_person", "telehealth", "either"],
-  referral_source: ["search", "insurance_directory", "doctor", "friend_family", "school_employer", "social_media", "other"],
+  service: ["low_t_symptoms", "on_trt_transfer", "ed", "weight", "other"],
+  visit_preference: ["weekday_morning", "weekday_afternoon", "weekday_evening", "saturday", "any_time"],
+  referral_source: ["search", "social_media", "friend_family", "doctor", "podcast_radio", "ad", "other"],
 };
+// Labels for the public form and the staff inbox. Older rows may hold other values; those are humanized.
+const LABELS = {
+  contact_method: { phone: "Phone call", text: "Text message", email: "Email" },
+  ok_voicemail: { yes: "Yes", no: "No" },
+  service: {
+    low_t_symptoms: "Low testosterone symptoms (low energy, low libido, fatigue)",
+    on_trt_transfer: "Already on TRT and want to transfer care",
+    ed: "Erectile dysfunction (ED)",
+    weight: "Weight management",
+    other: "Something else",
+  },
+  visit_preference: {
+    weekday_morning: "Weekday mornings", weekday_afternoon: "Weekday afternoons", weekday_evening: "Weekday evenings",
+    saturday: "Saturdays", any_time: "Any time",
+  },
+  referral_source: {
+    search: "Online search", social_media: "Social media", friend_family: "Friend or family", doctor: "My doctor",
+    podcast_radio: "Podcast or radio", ad: "Advertisement", other: "Other",
+  },
+};
+const label = (col, v) => (v ? (LABELS[col] && LABELS[col][v]) || humanize(v) : "");
+const SHORT_SERVICE = { low_t_symptoms: "Low T symptoms", on_trt_transfer: "TRT transfer", ed: "ED", weight: "Weight", other: "Other" };
 
 // Max stored length per column.
 const MAX = {
   first_name: 100, last_name: 100, preferred_name: 100, dob: 10, phone: 40, email: 254, contact_method: 20,
-  ok_voicemail: 10, care_for: 40, service: 40, visit_preference: 40, insurance: 200, reason: 1000, referral_source: 40,
+  ok_voicemail: 10, service: 40, visit_preference: 40, insurance: 200, reason: 1000, referral_source: 40,
 };
 
-// Form field name (contact.html) -> table column. Column names are accepted as aliases.
+// Form field name -> table column. Column names are accepted as aliases.
 const FIELD_MAP = {
   first_name: "first_name", last_name: "last_name", preferred_name: "preferred_name",
   date_of_birth: "dob", dob: "dob",
   phone: "phone", email: "email", contact_method: "contact_method",
   voicemail_ok: "ok_voicemail", ok_voicemail: "ok_voicemail",
-  care_for: "care_for", service: "service", visit_preference: "visit_preference",
+  main_reason: "service", service: "service",
+  preferred_time: "visit_preference", visit_preference: "visit_preference",
   insurance_provider: "insurance", insurance: "insurance",
-  reason: "reason", referral_source: "referral_source",
+  reason: "reason", details: "reason",
+  how_heard: "referral_source", referral_source: "referral_source",
 };
 
 const EMAIL_RE = /^[^\s@<>()[\],;:"]+@[^\s@<>()[\],;:"]+\.[A-Za-z]{2,}$/;
@@ -77,7 +105,7 @@ function parseSubmission(body) {
     if (v && !values[col]) values[col] = v;
   }
   const fields = {};
-  const tooLong = (col, label) => { if (values[col].length > MAX[col]) fields[col] = `${label} must be ${MAX[col]} characters or fewer.`; };
+  const tooLong = (col, lbl) => { if (values[col].length > MAX[col]) fields[col] = `${lbl} must be ${MAX[col]} characters or fewer.`; };
 
   if (!values.first_name) fields.first_name = "First name is required."; else tooLong("first_name", "First name");
   if (!values.last_name) fields.last_name = "Last name is required."; else tooLong("last_name", "Last name");
@@ -101,22 +129,13 @@ function parseSubmission(body) {
     const norm = values[col].toLowerCase().replace(/-/g, "_");
     if (allowed.includes(norm)) values[col] = norm; else fields[col] = "Please choose a valid option.";
   }
-  // Insurance dropdown: "Other" takes the "If other" text box; anything else (a listed payer, "Not sure", or older
-  // free-text submissions) is kept as sent.
-  if (/^(other|__other)$/i.test(values.insurance)) values.insurance = str(body.insurance_other) || "Other";
-  else if (!values.insurance && str(body.insurance_other)) values.insurance = str(body.insurance_other);
+  if (!values.service && !fields.service) fields.service = "Please choose the main reason for your visit.";
   tooLong("insurance", "Insurance");
-  tooLong("reason", "Reason");
-  // Main concern: one of O.MAIN_CONCERNS. There is no column for it, so it's kept as the last line of the reason.
-  const concern = str(body.main_concern);
-  if (concern) {
-    if (!O.inList(O.MAIN_CONCERNS, concern)) fields.main_concern = "Please choose a valid option.";
-    else if (!fields.reason) values.reason = values.reason ? `${values.reason}\n\nMain concern: ${concern}` : `Main concern: ${concern}`;
-  }
+  tooLong("reason", "Details");
   if (!truthy(body.consent)) fields.consent = "Please confirm you understand this form is not for emergencies and agree to be contacted.";
 
   // Cap lengths defensively and store empty strings as NULL.
-  for (const col of Object.keys(values)) values[col] = values[col] ? values[col].slice(0, MAX[col] + (col === "reason" ? 80 : 0)) : null;
+  for (const col of Object.keys(values)) values[col] = values[col] ? values[col].slice(0, MAX[col]) : null;
   return { values, fields };
 }
 
@@ -141,17 +160,64 @@ function rateLimited(ip) {
 function resetRateLimit() { hits.clear(); }
 
 /* ------------------------------------------------------------------ */
+/* Public form page                                                    */
+/* ------------------------------------------------------------------ */
+const THANKS_URL = "/request?submitted=1";
+
+function optionList(col, value, placeholder) {
+  return html`<option value="">${placeholder}</option>${CHOICES[col].map((v) => html`<option value="${v}" ${v === value ? raw("selected") : ""}>${LABELS[col][v]}</option>`)}`;
+}
+
+/** The public "Request a consult" page. values/fields re-populate the form after a validation error. */
+function requestPage(req, res, { values = {}, fields = {}, notice = null } = {}, status = 200) {
+  const clinic = getClinic(req.db);
+  const v = (k) => values[k] || "";
+  const err = (k) => (fields[k] ? html`<span class="error-text" id="${k}-err">${fields[k]}</span>` : "");
+  const inv = (k) => (fields[k] ? raw(`aria-invalid="true" aria-describedby="${k}-err"`) : "");
+  const thanks = req.query && req.query.submitted === "1" && !Object.keys(fields).length && !notice;
+  const body = thanks ? html`
+      <div class="ci__done" aria-hidden="true">✓</div>
+      <h1>Thanks. We got your request.</h1>
+      <p>Someone from ${clinic.name} will contact you, usually within one business day.</p>
+      <p class="muted">If this is an emergency, call 911.</p>` : html`
+      <h1>Request a consult</h1>
+      <p>Low energy, low libido, already on testosterone, ED or weight concerns? Tell us how to reach you and we'll set up a consult.</p>
+      ${notice ? html`<div class="alert alert--warn" role="alert">${notice}</div>` : ""}
+      ${Object.keys(fields).length ? html`<div class="alert alert--error" role="alert">Please check the highlighted fields.</div>` : ""}
+      <form method="post" action="/api/appointment-requests" class="stack" novalidate>
+        <div class="form-grid">
+          <label>First name <input name="first_name" value="${v("first_name")}" maxlength="100" autocomplete="given-name" required ${inv("first_name")}>${err("first_name")}</label>
+          <label>Last name <input name="last_name" value="${v("last_name")}" maxlength="100" autocomplete="family-name" required ${inv("last_name")}>${err("last_name")}</label>
+          <label>Phone <input type="tel" name="phone" value="${v("phone")}" maxlength="40" autocomplete="tel" ${inv("phone")}>${err("phone")}</label>
+          <label>Email <input type="email" name="email" value="${v("email")}" maxlength="254" autocomplete="email" ${inv("email")}>${err("email")}</label>
+          <label>Best way to reach you <select name="contact_method" ${inv("contact_method")}>${optionList("contact_method", v("contact_method"), "No preference")}</select>${err("contact_method")}</label>
+          <label>Preferred time <select name="preferred_time" ${inv("visit_preference")}>${optionList("visit_preference", v("visit_preference"), "No preference")}</select>${err("visit_preference")}</label>
+        </div>
+        <label class="check"><input type="checkbox" name="voicemail_ok" value="yes" ${v("ok_voicemail") === "yes" ? raw("checked") : ""}> OK to leave a voicemail</label>
+        <label>Main reason for your visit <select name="service" required ${inv("service")}>${optionList("service", v("service"), "Choose one…")}</select>${err("service")}</label>
+        <label>Anything else we should know? <span class="hint">Optional. Please don't include detailed medical history here.</span>
+          <textarea name="reason" maxlength="1000" rows="3" ${inv("reason")}>${v("reason")}</textarea>${err("reason")}</label>
+        <label>How did you hear about us? <select name="how_heard" ${inv("referral_source")}>${optionList("referral_source", v("referral_source"), "Choose one (optional)…")}</select>${err("referral_source")}</label>
+        <div class="visually-hidden" aria-hidden="true"><label>Website <input name="website" tabindex="-1" autocomplete="off"></label></div>
+        <label class="check"><input type="checkbox" name="consent" value="yes" required ${inv("consent")}> I understand this form is not for emergencies, and I agree to be contacted about my request.</label>${err("consent")}
+        <button class="btn btn--primary ci__btn" type="submit">Send request</button>
+      </form>
+      <p class="muted small">In an emergency, call 911.${clinic.phone ? html` Questions? Call us at ${clinic.phone}.` : ""}</p>`;
+  res.status(status).set("Cache-Control", "no-store").set("X-Robots-Tag", "noindex").send(page(req, {
+    title: thanks ? "Request received" : "Request a consult",
+    bare: true,
+    body: html`<div class="ci"><header class="ci__head">${require("../views").brandMark(clinic)}<span>${clinic.name}</span></header>
+      <main class="ci__card">${body}</main></div>`,
+  }));
+}
+
+const pageRouter = express.Router();
+pageRouter.get("/", (req, res) => requestPage(req, res));
+
+/* ------------------------------------------------------------------ */
 /* Public API                                                         */
 /* ------------------------------------------------------------------ */
 const publicRouter = express.Router();
-
-function simplePage(title, message) {
-  return "<!doctype html>" + html`<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>${title}</title><link rel="stylesheet" href="/ehr/static/ehr.css"></head>
-<body><main id="main" style="max-width:40rem;margin:3rem auto;padding:0 1rem"><h1>${title}</h1><p>${message}</p>
-<p><a href="/contact.html">Back to the contact page</a></p>
-<p>If this is an emergency, call 911 or go to the nearest emergency room. You can also call or text 988 (Suicide &amp; Crisis Lifeline).</p></main></body></html>`.s;
-}
 
 publicRouter.post("/appointment-requests", (req, res) => {
   const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
@@ -160,31 +226,31 @@ publicRouter.post("/appointment-requests", (req, res) => {
     && !String(req.get("accept") || "").includes("application/json");
 
   if (rateLimited(req.ip || "unknown")) {
-    if (htmlForm) return res.status(429).send(simplePage("Too many requests", "We've received several requests from your connection. Please wait a few minutes, or call us at (555) 010-0123."));
+    if (htmlForm) return requestPage(req, res, { notice: "We've received several requests from your connection. Please wait a few minutes, or call us." }, 429);
     return res.status(429).json({ error: "rate_limited" });
   }
 
   // Honeypot: bots fill the hidden `website` field. Pretend success, store nothing.
   if (str(body.website)) {
-    if (htmlForm) return res.redirect(303, "/contact.html?submitted=1");
+    if (htmlForm) return res.redirect(303, THANKS_URL);
     return res.status(200).json({ ok: true });
   }
 
   const { values, fields } = parseSubmission(body);
   if (Object.keys(fields).length) {
-    if (htmlForm) return res.status(400).send(simplePage("Please check your request", "Some required information was missing or invalid. Please go back, review the highlighted fields and try again."));
+    if (htmlForm) return requestPage(req, res, { values: Object.fromEntries(Object.entries(values).map(([k, x]) => [k, x || ""])), fields }, 400);
     return res.status(400).json({ error: "validation", fields });
   }
 
   const info = req.db.prepare(`INSERT INTO appointment_requests (first_name, last_name, preferred_name, dob, phone, email,
-    contact_method, ok_voicemail, care_for, service, visit_preference, insurance, reason, referral_source, ip)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    contact_method, ok_voicemail, service, visit_preference, insurance, reason, referral_source, ip)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     values.first_name, values.last_name, values.preferred_name, values.dob, values.phone, values.email,
-    values.contact_method, values.ok_voicemail, values.care_for, values.service, values.visit_preference,
+    values.contact_method, values.ok_voicemail, values.service, values.visit_preference,
     values.insurance, values.reason, values.referral_source, req.ip || null);
   audit(req, "create", "appointment_request", Number(info.lastInsertRowid), null, "website submission");
 
-  if (htmlForm) return res.redirect(303, "/contact.html?submitted=1");
+  if (htmlForm) return res.redirect(303, THANKS_URL);
   res.status(201).json({ ok: true });
 });
 
@@ -207,14 +273,6 @@ function timeAgo(utc) {
   return "just now";
 }
 
-/** Split the "Main concern: X" line (saved as the reason's last line) back out of the reason. */
-function splitConcern(reason) {
-  const m = /(?:^|\n\n)Main concern: ([^\n]+)$/.exec(String(reason || ""));
-  if (!m || !O.inList(O.MAIN_CONCERNS, m[1])) return { reason: reason || "", concern: null };
-  return { reason: String(reason).slice(0, m.index), concern: m[1] };
-}
-
-const label = (v) => (v ? humanize(v) : "");
 const display = (v) => (v === null || v === undefined || v === "" ? html`<span class="muted">Not provided</span>` : v);
 const fullName = (r) => `${r.first_name} ${r.last_name}${r.preferred_name ? ` (${r.preferred_name})` : ""}`;
 
@@ -252,7 +310,7 @@ function findDuplicates(db, r) {
 router.get("/requests", (req, res) => {
   const status = FILTERS.includes(req.query.status) ? req.query.status : "open";
   const where = status === "all" ? "" : status === "open" ? "WHERE status IN ('new','contacted')" : "WHERE status = ?";
-  const rows = req.db.prepare(`SELECT id, first_name, last_name, preferred_name, service, visit_preference, status, patient_id, created_at
+  const rows = req.db.prepare(`SELECT id, first_name, last_name, preferred_name, service, visit_preference, referral_source, status, patient_id, created_at
     FROM appointment_requests ${where} ORDER BY created_at DESC, id DESC LIMIT 500`)
     .all(...(where.includes("?") ? [status] : []));
   const counts = Object.fromEntries(req.db.prepare("SELECT status, COUNT(*) AS n FROM appointment_requests GROUP BY status").all().map((x) => [x.status, x.n]));
@@ -260,10 +318,10 @@ router.get("/requests", (req, res) => {
 
   const filterLabel = { open: "Open (new + contacted)", all: "All" };
   res.send(page(req, {
-    title: "Appointment requests",
+    title: "Consult requests",
     active: "requests",
     body: html`
-      <div class="page-head"><h1>Appointment requests</h1>
+      <div class="page-head"><h1>Consult requests</h1>
         <span class="muted">${counts.new || 0} new · ${counts.contacted || 0} contacted</span></div>
       <section class="card">
         <form method="get" action="/ehr/requests" class="row" aria-label="Filter requests">
@@ -274,14 +332,14 @@ router.get("/requests", (req, res) => {
       <section class="card">
         ${rows.length ? html`
           <div class="table-wrap"><table class="table">
-            <thead><tr><th>Received</th><th>Name</th><th>Service</th><th>Preference</th><th>Status</th></tr></thead>
+            <thead><tr><th>Received</th><th>Name</th><th>Reason</th><th>Preferred time</th><th>Status</th></tr></thead>
             <tbody>${rows.map((r) => html`
               <tr>
                 <td><span title="${fmtTimestamp(r.created_at)}">${timeAgo(r.created_at)}</span></td>
                 <td><a href="/ehr/requests/${r.id}">${r.last_name}, ${r.first_name}${r.preferred_name ? ` (${r.preferred_name})` : ""}</a>
                   ${r.patient_id ? html` <span class="pill">Linked</span>` : ""}</td>
-                <td>${label(r.service)}</td>
-                <td>${label(r.visit_preference)}</td>
+                <td>${SHORT_SERVICE[r.service] || label("service", r.service)}</td>
+                <td>${label("visit_preference", r.visit_preference)}</td>
                 <td>${badge(r.status)}</td>
               </tr>`)}</tbody>
           </table></div>` : html`<p class="muted">No requests match this filter.</p>`}
@@ -297,7 +355,7 @@ function renderDetail(req, r, { error, status = 200 } = {}, res) {
 
   const row = (k, v) => html`<tr><th scope="row">${k}</th><td>${display(v)}</td></tr>`;
   res.status(status).send(page(req, {
-    title: "Appointment request",
+    title: "Consult request",
     active: "requests",
     body: html`
       <div class="page-head">
@@ -316,15 +374,13 @@ function renderDetail(req, r, { error, status = 200 } = {}, res) {
             ${row("Date of birth", r.dob ? fmtDate(r.dob) : null)}
             ${row("Phone", r.phone)}
             ${row("Email", r.email)}
-            ${row("Preferred contact", label(r.contact_method))}
-            ${row("OK to leave voicemail", label(r.ok_voicemail))}
-            ${row("Care is for", label(r.care_for))}
-            ${row("Service", label(r.service))}
-            ${row("Visit preference", label(r.visit_preference))}
-            ${row("Insurance", r.insurance)}
-            ${row("Main concern", splitConcern(r.reason).concern)}
-            ${row("Referral source", label(r.referral_source))}
-            <tr><th scope="row">Reason</th><td>${splitConcern(r.reason).reason ? html`<div class="prewrap">${splitConcern(r.reason).reason}</div>` : display(null)}</td></tr>
+            ${row("Best way to reach", label("contact_method", r.contact_method))}
+            ${row("OK to leave voicemail", label("ok_voicemail", r.ok_voicemail))}
+            ${row("Main reason", label("service", r.service))}
+            ${row("Preferred time", label("visit_preference", r.visit_preference))}
+            ${r.insurance ? row("Insurance", r.insurance) : ""}
+            ${row("How they heard", label("referral_source", r.referral_source))}
+            <tr><th scope="row">Details</th><td>${r.reason ? html`<div class="prewrap">${r.reason}</div>` : display(null)}</td></tr>
             ${row("Last handled by", handler ? handler.name : null)}
           </tbody></table>
         </section>
@@ -445,4 +501,4 @@ router.post("/requests/:id/convert", (req, res) => {
   res.redirect(`/ehr/patients/${patientId}`);
 });
 
-module.exports = { router, publicRouter, __resetRateLimit: resetRateLimit, parseSubmission, findDuplicates };
+module.exports = { router, publicRouter, pageRouter, requestPage, __resetRateLimit: resetRateLimit, parseSubmission, findDuplicates, CHOICES, LABELS };
